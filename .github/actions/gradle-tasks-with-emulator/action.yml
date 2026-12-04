@@ -51,7 +51,7 @@ runs:
 
     # Create or fetch the artifacts used for these tests.
     - name: Run ${{ inputs.prepare-task }}
-      uses: ./.github/actions/gradle-task
+      uses: $/.github/actions/gradle-task
       with:
         build-root-directory: ${{ inputs.build-root-directory }}
         distribution: ${{ inputs.distribution }}
