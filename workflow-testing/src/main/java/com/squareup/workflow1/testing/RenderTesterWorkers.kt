@@ -200,9 +200,10 @@ internal fun <PropsT, StateT, OutputT, RenderingT> RenderTester<PropsT, StateT, 
   exactMatch: Boolean = true,
   predicate: (workerType: KType, worker: Worker<*>, key: String) -> Boolean,
 ): RenderTester<PropsT, StateT, OutputT, RenderingT> =
-  expectWorkflow(description = description, exactMatch = exactMatch) { invocation ->
+  expectWorkflowInternal(description = description, exactMatch = exactMatch) { invocation ->
     val workerType =
-      invocation.workflow.workerWorkflowWorkerTypeOrNull() ?: return@expectWorkflow NotMatched
+      invocation.workflow.workerWorkflowWorkerTypeOrNull()
+        ?: return@expectWorkflowInternal NotMatched
     if (predicate(workerType, invocation.props as Worker<*>, invocation.renderKey)) {
       Matched(Unit, output)
     } else {

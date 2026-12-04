@@ -258,7 +258,7 @@ public abstract class RenderTester<PropsT, StateT, OutputT, RenderingT> {
    *   expectation by returning a [ChildWorkflowMatch]. If the expectation matches, the function
    *   must include the rendering and optional output for the child workflow.
    */
-  internal abstract fun expectWorkflow(
+  internal abstract fun expectWorkflowInternal(
     description: String,
     exactMatch: Boolean = true,
     matcher: (RenderChildInvocation) -> ChildWorkflowMatch,
@@ -534,7 +534,7 @@ public fun <ChildOutputT, ChildRenderingT, PropsT, StateT, OutputT, RenderingT> 
   description: String = "",
   assertProps: (props: Any?) -> Unit = {},
 ): RenderTester<PropsT, StateT, OutputT, RenderingT> =
-  expectWorkflow(
+  expectWorkflowInternal(
     exactMatch = true,
     description =
       description.ifBlank {
@@ -699,7 +699,7 @@ public fun <ChildOutputT, ChildRenderingT, PropsT, StateT, OutputT, RenderingT> 
   description: String = "",
   assertProps: (props: Any?) -> Unit = {},
 ): RenderTester<PropsT, StateT, OutputT, RenderingT> =
-  expectWorkflow(
+  expectWorkflowInternal(
     exactMatch = true,
     description =
       description.ifBlank {
