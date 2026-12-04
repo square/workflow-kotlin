@@ -28,6 +28,7 @@ import com.squareup.workflow1.testing.RenderTester.ChildWorkflowMatch.Matched
 import com.squareup.workflow1.unsnapshottableIdentifier
 import com.squareup.workflow1.workflowIdentifier
 import io.mockk.mockk
+import kotlin.reflect.full.declaredMemberFunctions
 import kotlin.reflect.typeOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -353,8 +354,8 @@ internal class RealRenderTesterTest {
 
     workflow
       .testRender(Unit)
-      .expectWorkflow(exactMatch = false, description = "expect1") { Matched("one") }
-      .expectWorkflow(exactMatch = false, description = "expect2") { Matched("two") }
+      .expectWorkflowInternal(exactMatch = false, description = "expect1") { Matched("one") }
+      .expectWorkflowInternal(exactMatch = false, description = "expect2") { Matched("two") }
       .render { rendering -> assertEquals("one", rendering) }
   }
 
@@ -365,8 +366,8 @@ internal class RealRenderTesterTest {
 
     workflow
       .testRender(Unit)
-      .expectWorkflow(exactMatch = false, description = "expect1") { Matched("one") }
-      .expectWorkflow(exactMatch = true, description = "expect2") { Matched("two") }
+      .expectWorkflowInternal(exactMatch = false, description = "expect1") { Matched("one") }
+      .expectWorkflowInternal(exactMatch = true, description = "expect2") { Matched("two") }
       .render { rendering -> assertEquals("two", rendering) }
   }
 
@@ -376,8 +377,8 @@ internal class RealRenderTesterTest {
 
     workflow
       .testRender(Unit)
-      .expectWorkflow(exactMatch = false, description = "expect1") { Matched(Unit) }
-      .expectWorkflow(exactMatch = false, description = "expect2") { Matched(Unit) }
+      .expectWorkflowInternal(exactMatch = false, description = "expect1") { Matched(Unit) }
+      .expectWorkflowInternal(exactMatch = false, description = "expect2") { Matched(Unit) }
       .render()
   }
 
@@ -1910,6 +1911,11 @@ internal class RealRenderTesterTest {
     val expected = TestWorkflowInterface::class.workflowIdentifier
     val actual = mockk<TestWorkflowInterface>().identifier
     assertTrue(actual.realTypeMatchesClassExpectation(expected))
+  }
+
+  @Test
+  fun `RenderTester does not declare an expectWorkflow member`() {
+    assertTrue(RenderTester::class.declaredMemberFunctions.none { it.name == "expectWorkflow" })
   }
 
   private object TestWorkflow : Workflow<Nothing, Nothing, Nothing> {
