@@ -25,7 +25,8 @@ public object RenderIdempotencyChecker : WorkflowInterceptor {
     session: WorkflowSession,
   ): R {
     val recordingContext = RecordingContextInterceptor<P, S, O>()
-    proceed(renderProps, renderState, recordingContext)
+    // The first pass only records; its rendering is discarded.
+    val _ = proceed(renderProps, renderState, recordingContext)
 
     // The second render pass should not actually invoke any real behavior.
     recordingContext.startReplaying()

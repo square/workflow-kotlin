@@ -1,3 +1,6 @@
+// Kotlin 2.5 reports the deprecation of WorkflowTestRuntime on the import of its companion's
+// DEFAULT_TIMEOUT_MS. WorkerTester is itself part of the deprecated testing API surface.
+@file:Suppress("DEPRECATION")
 @file:OptIn(ExperimentalCoroutinesApi::class)
 
 package com.squareup.workflow1.testing
