@@ -74,6 +74,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = 5,
+          outputHandler = null,
           emitAppliedActionToParent = onOutput,
           config = skippingConfig,
           parentSession = null,
@@ -119,6 +120,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = propsState.value,
+          outputHandler = null,
           emitAppliedActionToParent = onOutput,
           config = skippingConfig,
           parentSession = null,
@@ -143,20 +145,23 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
   }
 
   @Test
-  fun rerenders_when_onOutput_changes() = runTest {
+  fun does_not_rerender_when_output_handler_changes_if_skipping() = runTest {
     var renderCount = 0
     val workflow =
       Workflow.stateless<Int, Nothing, Int> { props ->
         renderCount++
         props * 2
       }
-    val onOutputState = mutableStateOf<((ActionApplied<Nothing>) -> ActionProcessingResult)?>(null)
+    val handlerState = mutableStateOf<((Nothing) -> WorkflowAction<*, *, *>)?>(null)
+    val skipping =
+      RuntimeConfigOptions.COMPOSE_RUNTIME_SKIPPING in config.runtimeOptions.runtimeConfig
     val test =
       TestComposition(backgroundScope) {
         renderWorkflow(
           workflow = workflow,
           props = 5,
-          emitAppliedActionToParent = onOutputState.value,
+          outputHandler = handlerState.value,
+          emitAppliedActionToParent = null,
           config = skippingConfig,
           parentSession = null,
           renderKey = "",
@@ -167,13 +172,11 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       assertEquals(10, test.recompose())
       assertEquals(1, renderCount)
 
-      onOutputState.value = { it }
+      // The handler is stored on the session, so a new one doesn't require rendering the workflow
+      // again.
+      handlerState.value = { WorkflowAction.noAction<Any?, Any?, Any?>() }
       assertEquals(10, test.recompose())
-      assertEquals(2, renderCount)
-
-      onOutputState.value = { it }
-      assertEquals(10, test.recompose())
-      assertEquals(3, renderCount)
+      assertEquals(if (skipping) 1 else 2, renderCount)
     } finally {
       test.close()
     }
@@ -205,6 +208,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = 5,
+          outputHandler = null,
           emitAppliedActionToParent = onOutput,
           config = skippingConfig,
           parentSession = null,
@@ -281,6 +285,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
           renderWorkflow(
               workflow = parentWorkflow,
               props = 5,
+              outputHandler = null,
               emitAppliedActionToParent = onOutput,
               config = skippingConfig,
               parentSession = null,
@@ -392,6 +397,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
           renderWorkflow(
               workflow = parentWorkflow,
               props = 5,
+              outputHandler = null,
               emitAppliedActionToParent = onOutput,
               config = skippingConfig,
               parentSession = null,
@@ -465,6 +471,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = Props(),
+          outputHandler = null,
           emitAppliedActionToParent = null,
           config = skippingConfig,
           parentSession = null,
@@ -527,6 +534,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = props,
+          outputHandler = null,
           emitAppliedActionToParent = null,
           config = skippingConfig,
           parentSession = null,
@@ -588,6 +596,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = props,
+          outputHandler = null,
           emitAppliedActionToParent = null,
           config = skippingConfig,
           parentSession = null,

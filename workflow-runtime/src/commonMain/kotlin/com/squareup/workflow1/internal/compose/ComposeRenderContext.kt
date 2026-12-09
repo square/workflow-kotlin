@@ -10,11 +10,9 @@ import androidx.compose.runtime.RecomposeScope
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.currentCompositeKeyHashCode
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.toString
@@ -139,16 +137,43 @@ private constructor(
   private val eventActionsChannel = Channel<WorkflowAction<P, Any?, O>>(capacity = UNLIMITED)
 
   /**
-   * Receives the result of every action applied to this workflow that produced an output, so the
-   * parent can map the output to its own action. Written by [renderSelf] and read by [applyAction],
-   * both on the runtime thread.
+   * The parent workflow's session, if the parent is in the same composition. Null for the root
+   * workflow of a composition, which reports to [emitAppliedActionToParent] instead.
    */
-  private var emitAppliedActionToParent: ((ActionApplied<Any?>) -> ActionProcessingResult)? = null
+  private val parentContext: ComposeRenderContext<*, *, *>? =
+    parent as? ComposeRenderContext<*, *, *>
+
+  /**
+   * The handler the parent passed to `renderChild` for this workflow, used by the parent to map
+   * this workflow's outputs to its own actions (see [applyChildActionResult]). Null for the root
+   * workflow of a composition.
+   *
+   * The parent passes a new instance on every render pass, so this is a plain property that
+   * [renderWorkflow] sets directly, instead of something the child has to be recomposed to see.
+   * Only touched on the runtime thread.
+   */
+  var outputHandler: ((O) -> WorkflowAction<*, *, *>)? = null
+
+  /**
+   * For the root workflow of a composition only: receives the result of every action applied to
+   * this workflow that must be reported outside the composition. Set by [renderWorkflow], and only
+   * touched on the runtime thread.
+   */
+  var emitAppliedActionToParent: ((ActionApplied<O>) -> ActionProcessingResult)? = null
 
   /**
    * The child sessions this workflow rendered during its last render pass, in render order. Rebuilt
    * on every render pass by [renderSelf] and [addChild], and only ever touched on the runtime
    * thread.
+   *
+   * Compose has a dedicated mechanism for building a tree like this out of a composition: emitting
+   * nodes with `ComposeNode` and maintaining the tree with a custom `Applier`. We don't use it
+   * because our benchmarks showed it to be significantly slower and to allocate more when workflows
+   * are first rendered and torn down, since the composer does extra bookkeeping for every inserted
+   * group that contains a node. It also wouldn't buy us what it buys Compose UI: there, a change in
+   * one composable can be applied to the tree without recomposing anything else, but a workflow
+   * still has to return its rendering up the call stack, so its ancestors have to recompose anyway.
+   * We would only be using the tree to route actions.
    */
   private val children = ArrayList<ComposeRenderContext<*, *, *>>()
 
@@ -240,14 +265,8 @@ private constructor(
   }
 
   @Suppress("UNCHECKED_CAST")
-  fun renderSelf(
-    props: Any?,
-    emitAppliedActionToParent: ((ActionApplied<Any?>) -> ActionProcessingResult)?,
-    didPropsChange: Boolean?,
-    composer: Composer,
-  ): R {
+  fun renderSelf(props: Any?, didPropsChange: Boolean?, composer: Composer): R {
     trapdoor = Trapdoor(composer)
-    this.emitAppliedActionToParent = emitAppliedActionToParent
     // Children re-register themselves as they're rendered, so the list ends up in render order.
     children.clear()
     val currentState =
@@ -347,32 +366,42 @@ private constructor(
     requireTrapdoor("renderChild")
       // child.identifier is usually cached by Workflow so calling it on recomposition is cheap.
       .inMovableGroup(RENDER_CONTEXT_CHILD_GROUP, child.identifier, key) {
-        // Memoize the handler function so that renderChild can skip whenever possible.
-        val updatedHandler by rememberUpdatedState(handler)
-        val acceptChildActionResult: (ActionApplied<ChildOutputT>) -> ActionProcessingResult =
-          remember {
-            { childResult ->
-              val action =
-                childResult.output?.let { output -> updatedHandler(output.value) }
-                  ?: WorkflowAction.noAction()
-              applyAction(action, childResult)
-            }
-          }
-
         renderWorkflow(
           workflow = child,
           props = props,
-          emitAppliedActionToParent = acceptChildActionResult,
+          outputHandler = handler,
+          emitAppliedActionToParent = null,
           config = config,
           parentSession = this,
           renderKey = key,
           recomposeScope = this,
-          onRenderContext = ::addChild,
         )
       }
 
-  private fun addChild(child: ComposeRenderContext<*, *, *>) {
-    children += child
+  /**
+   * Adds this session to its parent's list of children. Must be called every time this workflow is
+   * rendered by its parent, since the parent clears its list at the start of every render pass.
+   */
+  fun registerWithParent() {
+    parentContext?.children?.add(this)
+  }
+
+  /**
+   * Called by a child, on the runtime thread between render passes, with the result of an action
+   * the child applied. Maps the child's output, if any, to an action for this workflow using the
+   * handler this workflow passed to `renderChild`, and applies it.
+   */
+  @Suppress("UNCHECKED_CAST")
+  private fun <ChildOutputT> applyChildActionResult(
+    child: ComposeRenderContext<*, ChildOutputT, *>,
+    childResult: ActionApplied<ChildOutputT>,
+  ): ActionProcessingResult {
+    val action =
+      childResult.output?.let { output ->
+        val handler = checkNotNull(child.outputHandler) { "Expected child to have output handler" }
+        handler(output.value) as WorkflowAction<P, Any?, O>
+      } ?: WorkflowAction.noAction()
+    return applyAction(action, childResult)
   }
 
   /**
@@ -425,15 +454,28 @@ private constructor(
       } else {
         actionApplied
       }
-    // See StatefulWorkflowNode.applyAction for why the result is only emitted to the parent in
-    // these cases.
-    val emit = emitAppliedActionToParent
-    return if (
-      emit != null && (actionApplied.output != null || PARTIAL_TREE_RENDERING in runtimeConfig)
-    ) {
-      emit(aggregateActionApplied)
+    return if (actionApplied.output != null || PARTIAL_TREE_RENDERING in runtimeConfig) {
+      // An output always has to be passed to the parent, so the parent can map it to an action of
+      // its own.
+      //
+      // Without an output, there's normally nothing more to do: nothing needs to be emitted from
+      // the root of the runtime, since the action has propagated as far as it needs to, causing
+      // all the corresponding state changes along the way. When partial tree rendering is enabled
+      // however, we always pass the result to the parent, so that the fact that this subtree
+      // changed is carried along the whole path to the root: the root, and every workflow on the
+      // path down to the ones that changed, must re-render.
+      emitToParent(aggregateActionApplied as ActionApplied<O>)
     } else {
       aggregateActionApplied
+    }
+  }
+
+  private fun emitToParent(actionApplied: ActionApplied<O>): ActionProcessingResult {
+    val parentContext = parentContext
+    return if (parentContext != null) {
+      parentContext.applyChildActionResult(this, actionApplied)
+    } else {
+      emitAppliedActionToParent?.invoke(actionApplied) ?: actionApplied
     }
   }
 

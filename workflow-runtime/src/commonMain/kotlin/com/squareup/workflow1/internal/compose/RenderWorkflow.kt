@@ -12,6 +12,7 @@ import com.squareup.workflow1.ActionProcessingResult
 import com.squareup.workflow1.ComposeRuntimeSwizzlerWorkflow
 import com.squareup.workflow1.RuntimeConfigOptions.COMPOSE_RUNTIME_SKIPPING
 import com.squareup.workflow1.Workflow
+import com.squareup.workflow1.WorkflowAction
 import com.squareup.workflow1.WorkflowExperimentalRuntime
 import com.squareup.workflow1.WorkflowInterceptor.WorkflowSession
 import com.squareup.workflow1.internal.WorkflowNode
@@ -42,12 +43,17 @@ internal val LocalRootRecomposeScope = staticCompositionLocalOf<RecomposeScope> 
  * @param renderKey The key passed to the [com.squareup.workflow1.BaseRenderContext.renderChild]
  *   function by the parent workflow. This is only used to construct the child's [WorkflowSession],
  *   and is not used for actual keying. [ComposeRenderContext] does the actual keying.
- * @param emitAppliedActionToParent Invoked, on the runtime thread between render passes, with the
- *   result of every action applied to this workflow that produced an output. Analogous to
- *   `WorkflowNode.emitAppliedActionToParent` in the traditional runtime.
+ * @param outputHandler The handler passed to [com.squareup.workflow1.BaseRenderContext.renderChild]
+ *   by the parent workflow, or null when called for the root of the compose workflow runtime. A new
+ *   handler does not cause this workflow to re-render.
+ * @param emitAppliedActionToParent Only used for the root of the compose workflow runtime, where
+ *   [parentSession] isn't a [ComposeRenderContext]. Invoked, on the runtime thread between render
+ *   passes, with the result of every action applied to this workflow that produced an output.
+ *   Analogous to `WorkflowNode.emitAppliedActionToParent` in the traditional runtime.
  * @param onRenderContext Invoked synchronously, every time this function is composed, with the
- *   [ComposeRenderContext] for this workflow session. The caller uses it to find this session's
- *   action queue for the runtime's action loop.
+ *   [ComposeRenderContext] for this workflow session. The root of the compose workflow runtime uses
+ *   it to find the root session, which gives it every session's action queue for the runtime's
+ *   action loop.
  */
 @Suppress("UNCHECKED_CAST")
 @OptIn(WorkflowExperimentalRuntime::class)
@@ -55,6 +61,7 @@ internal val LocalRootRecomposeScope = staticCompositionLocalOf<RecomposeScope> 
 internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
   workflow: Workflow<PropsT, OutputT, RenderingT>,
   props: PropsT,
+  outputHandler: ((OutputT) -> WorkflowAction<*, *, *>)?,
   emitAppliedActionToParent: ((ActionApplied<OutputT>) -> ActionProcessingResult)?,
   config: WorkflowComposableRuntimeConfig,
   parentSession: WorkflowSession?,
@@ -68,6 +75,7 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
     return renderWorkflow(
       workflow = workflow.child,
       props = props,
+      outputHandler = outputHandler,
       emitAppliedActionToParent = emitAppliedActionToParent,
       config = config,
       parentSession = parentSession,
@@ -91,30 +99,22 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
   // renders and snapshots use the new instance.
   renderContext.updateWorkflow(workflow)
 
+  // These are stored directly on the session, instead of being passed down through the
+  // composition, so that they never cause the workflow to re-render: the handler is usually a new
+  // instance every time the parent renders.
+  renderContext.outputHandler = outputHandler
+  renderContext.emitAppliedActionToParent = emitAppliedActionToParent
+  renderContext.registerWithParent()
   onRenderContext?.invoke(renderContext)
 
-  // Skip re-rendering when possible, but force recompose when new props or a new output handler
-  // arrive.
+  // Skip re-rendering when possible, but force recompose when new props arrive.
   // We use the skippable+restartable variant so internal state-change invalidations trigger a fresh
   // call to the producer lambda within the same restart group.
   return if (COMPOSE_RUNTIME_SKIPPING in config.runtimeConfig) {
-    renderWorkflowRestartable(
-      props,
-      emitAppliedActionToParent as ((ActionApplied<Any?>) -> ActionProcessingResult)?,
-      renderContext,
-      false,
-      recomposeScope,
-    )
-      as RenderingT
+    renderWorkflowRestartable(props, renderContext, false, recomposeScope) as RenderingT
   } else {
     renderContext.updateRecomposeScope(currentRecomposeScope)
-    renderContext.renderSelf(
-      props = props,
-      emitAppliedActionToParent =
-        emitAppliedActionToParent as ((ActionApplied<Any?>) -> ActionProcessingResult)?,
-      didPropsChange = null,
-      composer = currentComposer,
-    )
+    renderContext.renderSelf(props = props, didPropsChange = null, composer = currentComposer)
   }
 }
 
@@ -125,21 +125,12 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
 @Suppress("UNCHECKED_CAST")
 private val renderWorkflowRestartable =
   ::renderWorkflowRestartableImpl
-    as
-    @Composable
-    (
-      Any?,
-      ((ActionApplied<Any?>) -> ActionProcessingResult)?,
-      ComposeRenderContext<*, *, *>,
-      Boolean,
-      RecomposeScope,
-    ) -> Any?
+    as @Composable (Any?, ComposeRenderContext<*, *, *>, Boolean, RecomposeScope) -> Any?
 
 @OptIn(InternalComposeApi::class)
 @Suppress("NAME_SHADOWING")
 private fun renderWorkflowRestartableImpl(
   props: Any?,
-  emitAppliedActionToParent: ((ActionApplied<Any?>) -> ActionProcessingResult)?,
   renderContext: ComposeRenderContext<*, *, *>,
   invalidateCallerOnNewValue: Boolean,
   callerRecomposeScope: RecomposeScope,
@@ -181,13 +172,9 @@ private fun renderWorkflowRestartableImpl(
   if ((changed and 0b110) == 0) {
     dirty = dirty or (if (composer.changed(props)) 0b100 else 0b010)
   }
-  if ((changed and 0b110_000) == 0) {
-    dirty = dirty or (if (composer.changed(emitAppliedActionToParent)) 0b100_000 else 0b010_000)
-  }
-  // We only check props and emitAppliedActionToParent since the other parameters cannot change in a
-  // composition.
+  // We only check props since the other parameters cannot change in a composition.
 
-  if ((dirty and 0b010_011) == 0b010_010 && composer.skipping) {
+  if ((dirty and 0b011) == 0b010 && composer.skipping) {
     composer.skipToGroupEnd()
   } else {
     // This is inlined from currentRecomposeScope, since we can't call that composable property
@@ -204,7 +191,6 @@ private fun renderWorkflowRestartableImpl(
     newValue =
       renderContext.renderSelf(
         props = props,
-        emitAppliedActionToParent = emitAppliedActionToParent,
         didPropsChange = !inserting && (dirty and 0b010) != 0b010,
         composer = composer,
       )
@@ -250,14 +236,13 @@ private fun renderWorkflowRestartableImpl(
     // group with the same key to preserve positional identity.
     renderWorkflowRestartableImpl(
       props = props,
-      emitAppliedActionToParent = emitAppliedActionToParent,
       renderContext = renderContext,
       invalidateCallerOnNewValue = true,
       callerRecomposeScope = callerRecomposeScope,
       composer = composer,
       // Set bits indicating that all parameters are known not to have changed. Note that we only
-      // look at the first 2 sets, so we don't need to specify anything else.
-      changed = changed or 0b010_010,
+      // look at the first set, so we don't need to specify anything else.
+      changed = changed or 0b010,
     )
   }
   return returnValue

@@ -93,6 +93,7 @@ internal class ComposeWorkflowNode<P, O, R>(
         renderWorkflow(
           workflow = this.workflow,
           props = props,
+          outputHandler = null,
           emitAppliedActionToParent = emitAppliedActionToParent,
           renderKey = "",
           parentSession = parent,
