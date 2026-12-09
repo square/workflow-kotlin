@@ -40,12 +40,11 @@ internal suspend fun parseFileTrace(file: PlatformFile): ParseResult {
 
   val parsedFrames = parsedRenderPasses.map { renderPass -> getFrameFromRenderPass(renderPass) }
   val frameTrees = mutableListOf<Node>()
-  val _ =
-    parsedFrames.fold(parsedFrames[0]) { tree, frame ->
-      val mergedTree = mergeFrameIntoMainTree(frame, tree)
-      frameTrees.add(mergedTree)
-      mergedTree
-    }
+  var tree = parsedFrames[0]
+  for (frame in parsedFrames) {
+    tree = mergeFrameIntoMainTree(frame, tree)
+    frameTrees.add(tree)
+  }
   return ParseResult.Success(
     trace = parsedFrames,
     trees = frameTrees,
