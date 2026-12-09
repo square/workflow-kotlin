@@ -106,6 +106,6 @@ private suspend inline fun runForwardingPortThroughAdb(device: String, block: (p
   } finally {
     // We don't care if this fails since there's nothing we can do then anyway. It just means
     // there's an extra forward left open, but that's not a big deal.
-    runCatching { ProcessBuilder("adb", "forward", "--remove", "tcp:$port").start() }
+    val _ = runCatching { ProcessBuilder("adb", "forward", "--remove", "tcp:$port").start() }
   }
 }
