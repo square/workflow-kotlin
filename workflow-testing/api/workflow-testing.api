@@ -148,6 +148,7 @@ public final class com/squareup/workflow1/testing/WorkflowRuntimeTeardown$Cancel
 }
 
 public final class com/squareup/workflow1/testing/WorkflowRuntimeTeardown$CancelAndAwait : com/squareup/workflow1/testing/WorkflowRuntimeTeardown {
+	public fun <init> ()V
 	public synthetic fun <init> (JZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public synthetic fun <init> (JZLkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1-UwyO8pc ()J
