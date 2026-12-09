@@ -7,8 +7,6 @@ import androidx.compose.runtime.RecomposeScope
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.currentRecomposeScope
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.squareup.workflow1.ActionApplied
-import com.squareup.workflow1.ActionProcessingResult
 import com.squareup.workflow1.ComposeRuntimeSwizzlerWorkflow
 import com.squareup.workflow1.RuntimeConfigOptions.COMPOSE_RUNTIME_SKIPPING
 import com.squareup.workflow1.Workflow
@@ -35,7 +33,7 @@ internal val LocalRootRecomposeScope = staticCompositionLocalOf<RecomposeScope> 
  * In the future, it could potentially become public API for rendering child workflows from
  * workflows that are written as actual composable functions, but exposing it publicly would require
  * some additional work to ensure it can't be called incorrectly (ensuring [config] doesn't change,
- * hiding [parentSession], keying on `workflow.identifier`, etc.)
+ * hiding [parent], keying on `workflow.identifier`, etc.)
  *
  * @param config Workflow-tree-wide configuration that must never change during the lifetime of the
  *   runtime. This is not currently enforced because doing so would incur some overhead in the slot
@@ -46,14 +44,8 @@ internal val LocalRootRecomposeScope = staticCompositionLocalOf<RecomposeScope> 
  * @param outputHandler The handler passed to [com.squareup.workflow1.BaseRenderContext.renderChild]
  *   by the parent workflow, or null when called for the root of the compose workflow runtime. A new
  *   handler does not cause this workflow to re-render.
- * @param emitAppliedActionToParent Only used for the root of the compose workflow runtime, where
- *   [parentSession] isn't a [ComposeRenderContext]. Invoked, on the runtime thread between render
- *   passes, with the result of every action applied to this workflow that produced an output.
- *   Analogous to `WorkflowNode.emitAppliedActionToParent` in the traditional runtime.
- * @param onRenderContext Invoked synchronously, every time this function is composed, with the
- *   [ComposeRenderContext] for this workflow session. The root of the compose workflow runtime uses
- *   it to find the root session, which gives it every session's action queue for the runtime's
- *   action loop.
+ * @param parent What is rendering this workflow: the parent workflow's [ComposeRenderContext], or
+ *   the root of the compose workflow runtime. It must never change for a given call site.
  */
 @Suppress("UNCHECKED_CAST")
 @OptIn(WorkflowExperimentalRuntime::class)
@@ -62,12 +54,10 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
   workflow: Workflow<PropsT, OutputT, RenderingT>,
   props: PropsT,
   outputHandler: ((OutputT) -> WorkflowAction<*, *, *>)?,
-  emitAppliedActionToParent: ((ActionApplied<OutputT>) -> ActionProcessingResult)?,
   config: WorkflowComposableRuntimeConfig,
-  parentSession: WorkflowSession?,
+  parent: ComposeWorkflowParent,
   renderKey: String,
   recomposeScope: RecomposeScope = currentRecomposeScope,
-  onRenderContext: ((ComposeRenderContext<PropsT, OutputT, RenderingT>) -> Unit)? = null,
 ): RenderingT {
   if (workflow is ComposeRuntimeSwizzlerWorkflow<PropsT, OutputT, RenderingT>) {
     // This workflow is just a wrapper telling us to switch to the compose runtime. Since we're
@@ -76,11 +66,9 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
       workflow = workflow.child,
       props = props,
       outputHandler = outputHandler,
-      emitAppliedActionToParent = emitAppliedActionToParent,
       config = config,
-      parentSession = parentSession,
+      parent = parent,
       renderKey = renderKey,
-      onRenderContext = onRenderContext,
     )
   }
 
@@ -91,7 +79,7 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
       workflow = workflow,
       initialProps = props,
       config = config,
-      parentSession = parentSession,
+      parent = parent,
       renderKey = renderKey,
       callerRecomposeScope = recomposeScope,
     )
@@ -99,13 +87,11 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
   // renders and snapshots use the new instance.
   renderContext.updateWorkflow(workflow)
 
-  // These are stored directly on the session, instead of being passed down through the
-  // composition, so that they never cause the workflow to re-render: the handler is usually a new
-  // instance every time the parent renders.
+  // The handler is stored directly on the session, instead of being passed down through the
+  // composition, so that it never causes the workflow to re-render: it's usually a new instance
+  // every time the parent renders.
   renderContext.outputHandler = outputHandler
-  renderContext.emitAppliedActionToParent = emitAppliedActionToParent
-  renderContext.registerWithParent()
-  onRenderContext?.invoke(renderContext)
+  parent.onChildRendered(renderContext)
 
   // Skip re-rendering when possible, but force recompose when new props arrive.
   // We use the skippable+restartable variant so internal state-change invalidations trigger a fresh

@@ -70,7 +70,7 @@ private constructor(
   private val workflowScope: CoroutineScope,
   private val parentRecomposeScope: RecomposeScope,
   private val config: WorkflowComposableRuntimeConfig,
-  override val parent: WorkflowSession?,
+  private val renderParent: ComposeWorkflowParent,
   override val renderKey: String,
   private val saveableStateRegistry: SaveableStateRegistry?,
   private val saveableStateKey: String,
@@ -78,6 +78,7 @@ private constructor(
   BaseRenderContext<P, Any?, O>,
   Sink<WorkflowAction<P, Any?, O>>,
   WorkflowSession,
+  ComposeWorkflowParent,
   RecomposeScope,
   RememberObserver {
 
@@ -89,7 +90,7 @@ private constructor(
     workflowScope: CoroutineScope,
     parentRecomposeScope: RecomposeScope,
     config: WorkflowComposableRuntimeConfig,
-    parent: WorkflowSession?,
+    renderParent: ComposeWorkflowParent,
     renderKey: String,
   ) : this(
     snapshot =
@@ -101,7 +102,7 @@ private constructor(
     workflowScope = workflowScope,
     parentRecomposeScope = parentRecomposeScope,
     config = config,
-    parent = parent,
+    renderParent = renderParent,
     renderKey = renderKey,
   )
 
@@ -137,15 +138,8 @@ private constructor(
   private val eventActionsChannel = Channel<WorkflowAction<P, Any?, O>>(capacity = UNLIMITED)
 
   /**
-   * The parent workflow's session, if the parent is in the same composition. Null for the root
-   * workflow of a composition, which reports to [emitAppliedActionToParent] instead.
-   */
-  private val parentContext: ComposeRenderContext<*, *, *>? =
-    parent as? ComposeRenderContext<*, *, *>
-
-  /**
    * The handler the parent passed to `renderChild` for this workflow, used by the parent to map
-   * this workflow's outputs to its own actions (see [applyChildActionResult]). Null for the root
+   * this workflow's outputs to its own actions (see [onChildActionApplied]). Null for the root
    * workflow of a composition.
    *
    * The parent passes a new instance on every render pass, so this is a plain property that
@@ -155,16 +149,9 @@ private constructor(
   var outputHandler: ((O) -> WorkflowAction<*, *, *>)? = null
 
   /**
-   * For the root workflow of a composition only: receives the result of every action applied to
-   * this workflow that must be reported outside the composition. Set by [renderWorkflow], and only
-   * touched on the runtime thread.
-   */
-  var emitAppliedActionToParent: ((ActionApplied<O>) -> ActionProcessingResult)? = null
-
-  /**
    * The child sessions this workflow rendered during its last render pass, in render order. Rebuilt
-   * on every render pass by [renderSelf] and [addChild], and only ever touched on the runtime
-   * thread.
+   * on every render pass by [renderSelf] and [onChildRendered], and only ever touched on the
+   * runtime thread.
    *
    * Compose has a dedicated mechanism for building a tree like this out of a composition: emitting
    * nodes with `ComposeNode` and maintaining the tree with a custom `Applier`. We don't use it
@@ -181,6 +168,9 @@ private constructor(
     get() = this
 
   // region WorkflowSession implementation
+  override val parent: WorkflowSession?
+    get() = renderParent.sessionForChildren
+
   override val identifier: WorkflowIdentifier
     get() = workflow.identifier
 
@@ -370,39 +360,41 @@ private constructor(
           workflow = child,
           props = props,
           outputHandler = handler,
-          emitAppliedActionToParent = null,
           config = config,
-          parentSession = this,
+          parent = this,
           renderKey = key,
           recomposeScope = this,
         )
       }
 
-  /**
-   * Adds this session to its parent's list of children. Must be called every time this workflow is
-   * rendered by its parent, since the parent clears its list at the start of every render pass.
-   */
-  fun registerWithParent() {
-    parentContext?.children?.add(this)
+  // region ComposeWorkflowParent implementation
+  override val sessionForChildren: WorkflowSession
+    get() = this
+
+  override fun onChildRendered(child: ComposeRenderContext<*, *, *>) {
+    children += child
   }
 
   /**
-   * Called by a child, on the runtime thread between render passes, with the result of an action
-   * the child applied. Maps the child's output, if any, to an action for this workflow using the
-   * handler this workflow passed to `renderChild`, and applies it.
+   * Maps the child's output, if any, to an action for this workflow using the handler this workflow
+   * passed to `renderChild`, and applies it.
    */
   @Suppress("UNCHECKED_CAST")
-  private fun <ChildOutputT> applyChildActionResult(
-    child: ComposeRenderContext<*, ChildOutputT, *>,
-    childResult: ActionApplied<ChildOutputT>,
+  override fun onChildActionApplied(
+    child: ComposeRenderContext<*, *, *>,
+    result: ActionApplied<Any?>,
   ): ActionProcessingResult {
     val action =
-      childResult.output?.let { output ->
-        val handler = checkNotNull(child.outputHandler) { "Expected child to have output handler" }
-        handler(output.value) as WorkflowAction<P, Any?, O>
+      result.output?.let { output ->
+        val handler =
+          checkNotNull(child.outputHandler) { "Expected child to have an output handler" }
+            as (Any?) -> WorkflowAction<P, Any?, O>
+        handler(output.value)
       } ?: WorkflowAction.noAction()
-    return applyAction(action, childResult)
+    return applyAction(action, result)
   }
+
+  // endregion
 
   /**
    * Updates the innermost recompose scope for this context. This must be called with the recompose
@@ -434,7 +426,7 @@ private constructor(
 
   /**
    * Applies [action] to this workflow's state and, if it produced an output, passes the result to
-   * the parent via [emitAppliedActionToParent]. Mirrors the traditional runtime's
+   * the parent via [ComposeWorkflowParent.onChildActionApplied]. Mirrors the traditional runtime's
    * `StatefulWorkflowNode.applyAction`.
    *
    * @param childResult The result of the child action that produced the output [action] was created
@@ -464,18 +456,9 @@ private constructor(
       // however, we always pass the result to the parent, so that the fact that this subtree
       // changed is carried along the whole path to the root: the root, and every workflow on the
       // path down to the ones that changed, must re-render.
-      emitToParent(aggregateActionApplied as ActionApplied<O>)
+      renderParent.onChildActionApplied(this, aggregateActionApplied)
     } else {
       aggregateActionApplied
-    }
-  }
-
-  private fun emitToParent(actionApplied: ActionApplied<O>): ActionProcessingResult {
-    val parentContext = parentContext
-    return if (parentContext != null) {
-      parentContext.applyChildActionResult(this, actionApplied)
-    } else {
-      emitAppliedActionToParent?.invoke(actionApplied) ?: actionApplied
     }
   }
 
@@ -485,7 +468,7 @@ private constructor(
       workflow: Workflow<P, O, R>,
       initialProps: P,
       config: WorkflowComposableRuntimeConfig,
-      parentSession: WorkflowSession?,
+      parent: ComposeWorkflowParent,
       renderKey: String,
       callerRecomposeScope: RecomposeScope,
     ): ComposeRenderContext<P, O, R> {
@@ -501,7 +484,7 @@ private constructor(
           parentRecomposeScope = callerRecomposeScope,
           workflowScope = workflowScope,
           config = config,
-          parent = parentSession,
+          renderParent = parent,
           renderKey = renderKey,
           saveableStateRegistry = saveableStateRegistry,
           saveableStateKey = stringKey,

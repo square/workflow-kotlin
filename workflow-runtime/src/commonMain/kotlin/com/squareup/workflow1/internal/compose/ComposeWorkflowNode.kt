@@ -41,7 +41,7 @@ internal class ComposeWorkflowNode<P, O, R>(
   runtimeConfig: RuntimeConfig,
   workflowTracer: WorkflowTracer?,
   emitAppliedActionToParent: (ActionApplied<O>) -> ActionProcessingResult = { it },
-  parent: WorkflowSession?,
+  private val parent: WorkflowSession?,
   interceptor: WorkflowInterceptor,
   idCounter: IdCounter?,
 ) :
@@ -74,6 +74,24 @@ internal class ComposeWorkflowNode<P, O, R>(
   override val session: WorkflowSession
     get() = rootContext
 
+  /** Connects the root workflow's session to the rest of the runtime. */
+  private val compositionParent =
+    object : ComposeWorkflowParent {
+      override val sessionForChildren: WorkflowSession?
+        get() = parent
+
+      override fun onChildRendered(child: ComposeRenderContext<*, *, *>) {
+        @Suppress("UNCHECKED_CAST")
+        rootContext = child as ComposeRenderContext<P, O, R>
+      }
+
+      @Suppress("UNCHECKED_CAST")
+      override fun onChildActionApplied(
+        child: ComposeRenderContext<*, *, *>,
+        result: ActionApplied<Any?>,
+      ): ActionProcessingResult = emitAppliedActionToParent(result as ActionApplied<O>)
+    }
+
   init {
     val composableRuntimeConfig =
       WorkflowComposableRuntimeConfig(
@@ -94,11 +112,9 @@ internal class ComposeWorkflowNode<P, O, R>(
           workflow = this.workflow,
           props = props,
           outputHandler = null,
-          emitAppliedActionToParent = emitAppliedActionToParent,
           renderKey = "",
-          parentSession = parent,
+          parent = compositionParent,
           config = composableRuntimeConfig,
-          onRenderContext = { rootContext = it },
         )
       }
     }
