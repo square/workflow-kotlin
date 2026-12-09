@@ -1155,7 +1155,11 @@ class RenderWorkflowInTest(
         val renderings = ras.map { it.rendering }
 
         @Suppress("UnusedEquals")
-        assertFailsWith<ExpectedException> { renderings.collect { it.equals(Unit) } }
+        assertFailsWith<ExpectedException> {
+          renderings.collect {
+            val _ = it.equals(Unit)
+          }
+        }
         assertTrue(uncaughtExceptions.isEmpty())
 
         // Trigger another render pass.
@@ -1198,7 +1202,11 @@ class RenderWorkflowInTest(
           ) {}
         val renderings = ras.map { it.rendering }
 
-        assertFailsWith<ExpectedException> { renderings.collect { it.hashCode() } }
+        assertFailsWith<ExpectedException> {
+          renderings.collect {
+            val _ = it.hashCode()
+          }
+        }
         assertTrue(uncaughtExceptions.isEmpty())
 
         // Trigger another render pass.
