@@ -9,14 +9,16 @@ import com.squareup.workflow1.WorkflowAction
 import com.squareup.workflow1.applyTo
 
 /**
- * Custom snapshot [StateObject] that stores the state for a workflow session (props and state).
+ * Custom snapshot [StateObject] that stores the state for a workflow session (props, state, and the
+ * handler its parent uses for its outputs). They share one state object to avoid allocating more
+ * than one per workflow.
  *
  * None of the accessors notify read observers—it is expected that the recompose scope responsible
  * for the render pass will be explicitly invalidated when [applyAction] updates the state.
  *
- * [updateAndGetState] is called from inside the render pass (i.e. inside the Recomposer's mutable
- * snapshot), and [applyAction] is called from the runtime's action loop, between render passes.
- * Both run on the runtime thread, so the two writes never race each other.
+ * [updateAndGetState] and [updateOutputHandler] are called from inside the render pass (i.e. inside
+ * the Recomposer's mutable snapshot), and [applyAction] is called from the runtime's action loop,
+ * between render passes. They all run on the runtime thread, so the writes never race each other.
  */
 internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
   private var record = Record(props, state)
@@ -30,6 +32,25 @@ internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
 
   /** Returns the workflow's current state without notifying read observers. */
   fun peekState(): Any? = record.withCurrent { it.state }
+
+  /** Returns the handler last passed to [updateOutputHandler], without notifying read observers. */
+  fun peekOutputHandler(): ((Any?) -> WorkflowAction<*, *, *>)? = record.withCurrent {
+    it.outputHandler
+  }
+
+  /**
+   * Stores the handler the parent passed to `renderChild` for this workflow. Parents usually pass a
+   * new instance on every render pass, and the workflow doesn't need to re-render to see it, so
+   * this is separate from [updateAndGetState] and can be called even when the render is skipped.
+   *
+   * This must be called from composition, so the write is discarded if the composition is.
+   */
+  fun updateOutputHandler(handler: ((Any?) -> WorkflowAction<*, *, *>)?) {
+    val changed = record.withCurrent { it.outputHandler !== handler }
+    if (changed) {
+      record.writable(this) { outputHandler = handler }
+    }
+  }
 
   /**
    * Performs all the state update duties for a render pass:
@@ -105,13 +126,18 @@ internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
     return applied
   }
 
-  internal class Record(var props: Any?, var state: Any?) : StateRecord() {
-    override fun create(): StateRecord = Record(props, state)
+  internal class Record(
+    var props: Any?,
+    var state: Any?,
+    var outputHandler: ((Any?) -> WorkflowAction<*, *, *>)? = null,
+  ) : StateRecord() {
+    override fun create(): StateRecord = Record(props, state, outputHandler)
 
     override fun assign(value: StateRecord) {
       value as Record
       props = value.props
       state = value.state
+      outputHandler = value.outputHandler
     }
   }
 }

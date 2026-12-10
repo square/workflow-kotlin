@@ -87,10 +87,10 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
   // renders and snapshots use the new instance.
   renderContext.updateWorkflow(workflow)
 
-  // The handler is stored directly on the session, instead of being passed down through the
-  // composition, so that it never causes the workflow to re-render: it's usually a new instance
+  // The handler is stored in the session's snapshot state, instead of being passed down through
+  // the composition, so that it never causes the workflow to re-render: it's usually a new instance
   // every time the parent renders.
-  renderContext.outputHandler = outputHandler
+  renderContext.updateOutputHandler(outputHandler)
   parent.onChildRendered(renderContext)
 
   // Skip re-rendering when possible, but force recompose when new props arrive.

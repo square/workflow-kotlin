@@ -25,7 +25,7 @@ internal interface ComposeWorkflowParent {
   /**
    * Called on the runtime thread, between render passes, with the result of an action that [child]
    * applied and that its parent needs to see. If the result has an output, it has not yet been
-   * passed to [ComposeRenderContext.outputHandler].
+   * passed to the handler the parent gave to `renderChild`.
    */
   fun onChildActionApplied(
     child: ComposeRenderContext<*, *, *>,

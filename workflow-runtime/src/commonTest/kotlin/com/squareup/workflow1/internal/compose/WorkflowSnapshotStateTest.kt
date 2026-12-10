@@ -63,6 +63,17 @@ internal class WorkflowSnapshotStateTest {
   }
 
   @Test
+  fun record_create_and_assign_copy_output_handler() {
+    val handler: (Any?) -> WorkflowAction<*, *, *> = { WorkflowAction.noAction<Any?, Any?, Any?>() }
+    val src = WorkflowSnapshotState.Record(props = "p", state = "s", outputHandler = handler)
+    assertSame(handler, (src.create() as WorkflowSnapshotState.Record).outputHandler)
+
+    val dst = WorkflowSnapshotState.Record(props = "p1", state = "s1")
+    dst.assign(src)
+    assertSame(handler, dst.outputHandler)
+  }
+
+  @Test
   fun record_assign_copies_fields_from_source() {
     val src = WorkflowSnapshotState.Record(props = "p2", state = "s2")
     val dst = WorkflowSnapshotState.Record(props = "p1", state = "s1")
@@ -200,6 +211,93 @@ internal class WorkflowSnapshotStateTest {
     } finally {
       snapshot.dispose()
     }
+  }
+
+  // updateOutputHandler ----------------------------------------------------------------------
+
+  @Test
+  fun peekOutputHandler_is_null_initially() {
+    val state = WorkflowSnapshotState(props = "p", state = "s")
+    assertNull(state.peekOutputHandler())
+  }
+
+  @Test
+  fun updateOutputHandler_stores_handler() {
+    val state = WorkflowSnapshotState(props = "p", state = "s")
+    val handler: (Any?) -> WorkflowAction<*, *, *> = { WorkflowAction.noAction<Any?, Any?, Any?>() }
+    val wrote = observeWritesTo(state) { state.updateOutputHandler(handler) }
+    assertEquals(true, wrote)
+    assertSame(handler, state.peekOutputHandler())
+  }
+
+  @Test
+  fun updateOutputHandler_same_instance_does_not_write() {
+    val state = WorkflowSnapshotState(props = "p", state = "s")
+    val handler: (Any?) -> WorkflowAction<*, *, *> = { WorkflowAction.noAction<Any?, Any?, Any?>() }
+    state.updateOutputHandler(handler)
+    val wrote = observeWritesTo(state) { state.updateOutputHandler(handler) }
+    assertEquals(false, wrote)
+    assertSame(handler, state.peekOutputHandler())
+  }
+
+  @Test
+  fun updateOutputHandler_is_not_visible_until_snapshot_applied() {
+    val state = WorkflowSnapshotState(props = "p", state = "s")
+    val handler: (Any?) -> WorkflowAction<*, *, *> = { WorkflowAction.noAction<Any?, Any?, Any?>() }
+    val snapshot = Snapshot.takeMutableSnapshot()
+    try {
+      snapshot.enter {
+        state.updateOutputHandler(handler)
+        assertSame(handler, state.peekOutputHandler())
+      }
+      assertNull(state.peekOutputHandler())
+      snapshot.apply().check()
+      assertSame(handler, state.peekOutputHandler())
+    } finally {
+      snapshot.dispose()
+    }
+  }
+
+  @Test
+  fun updateOutputHandler_is_discarded_when_snapshot_is_not_applied() {
+    val state = WorkflowSnapshotState(props = "p", state = "s")
+    val oldHandler: (Any?) -> WorkflowAction<*, *, *> = {
+      WorkflowAction.noAction<Any?, Any?, Any?>()
+    }
+    val newHandler: (Any?) -> WorkflowAction<*, *, *> = {
+      WorkflowAction.noAction<Any?, Any?, Any?>()
+    }
+    state.updateOutputHandler(oldHandler)
+
+    val snapshot = Snapshot.takeMutableSnapshot()
+    snapshot.enter { state.updateOutputHandler(newHandler) }
+    snapshot.dispose()
+
+    assertSame(oldHandler, state.peekOutputHandler())
+  }
+
+  @Test
+  fun updateOutputHandler_does_not_change_props_or_state() {
+    val state = WorkflowSnapshotState(props = "p", state = "s")
+    state.updateOutputHandler { WorkflowAction.noAction<Any?, Any?, Any?>() }
+    val record = state.firstStateRecord as WorkflowSnapshotState.Record
+    assertEquals("p", record.props)
+    assertEquals("s", record.state)
+  }
+
+  @Test
+  fun updateAndGetState_and_applyAction_keep_output_handler() {
+    val state = WorkflowSnapshotState(props = "p1", state = "s1")
+    val handler: (Any?) -> WorkflowAction<*, *, *> = { WorkflowAction.noAction<Any?, Any?, Any?>() }
+    state.updateOutputHandler(handler)
+
+    state.updateAndGetState(newProps = "p2", didPropsChange = true) { _, _ -> "s2" }
+    assertSame(handler, state.peekOutputHandler())
+
+    val setState: WorkflowAction<Any?, Any?, Any?> = action("set") { this.state = "s3" }
+    state.applyAction(setState) {}
+    assertEquals("s3", state.peekState())
+    assertSame(handler, state.peekOutputHandler())
   }
 
   // applyAction ------------------------------------------------------------------------------

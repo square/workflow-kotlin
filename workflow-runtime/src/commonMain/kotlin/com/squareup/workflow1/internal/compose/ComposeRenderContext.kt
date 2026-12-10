@@ -138,17 +138,6 @@ private constructor(
   private val eventActionsChannel = Channel<WorkflowAction<P, Any?, O>>(capacity = UNLIMITED)
 
   /**
-   * The handler the parent passed to `renderChild` for this workflow, used by the parent to map
-   * this workflow's outputs to its own actions (see [onChildActionApplied]). Null for the root
-   * workflow of a composition.
-   *
-   * The parent passes a new instance on every render pass, so this is a plain property that
-   * [renderWorkflow] sets directly, instead of something the child has to be recomposed to see.
-   * Only touched on the runtime thread.
-   */
-  var outputHandler: ((O) -> WorkflowAction<*, *, *>)? = null
-
-  /**
    * The child sessions this workflow rendered during its last render pass, in render order. Rebuilt
    * on every render pass by [renderSelf] and [onChildRendered], and only ever touched on the
    * runtime thread.
@@ -387,14 +376,25 @@ private constructor(
     val action =
       result.output?.let { output ->
         val handler =
-          checkNotNull(child.outputHandler) { "Expected child to have an output handler" }
-            as (Any?) -> WorkflowAction<P, Any?, O>
-        handler(output.value)
+          checkNotNull(child.state.peekOutputHandler()) {
+            "Expected child to have an output handler"
+          }
+        handler(output.value) as WorkflowAction<P, Any?, O>
       } ?: WorkflowAction.noAction()
     return applyAction(action, result)
   }
 
   // endregion
+
+  /**
+   * Stores the handler the parent passed to `renderChild` for this workflow, which the parent uses
+   * to map this workflow's outputs to its own actions (see [onChildActionApplied]). Null for the
+   * root workflow of a composition. Must be called from composition.
+   */
+  @Suppress("UNCHECKED_CAST")
+  fun updateOutputHandler(handler: ((O) -> WorkflowAction<*, *, *>)?) {
+    state.updateOutputHandler(handler as ((Any?) -> WorkflowAction<*, *, *>)?)
+  }
 
   /**
    * Updates the innermost recompose scope for this context. This must be called with the recompose
