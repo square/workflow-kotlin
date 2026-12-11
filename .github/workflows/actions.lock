@@ -4,12 +4,12 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/codeql.yml':
-        - 'actions/checkout@v4.3.1'
+        - 'actions/checkout@v4.4.0'
         - 'github/codeql-action@v4.36.2'
     '.github/workflows/kotlin.yml':
         - 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830'
         - 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
-        - 'actions/checkout@v4.3.1'
+        - 'actions/checkout@v4.4.0'
         - 'actions/create-github-app-token@v2.2.2'
         - 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654'
         - 'actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4'
@@ -47,9 +47,9 @@ dependencies:
         commit: 'sha1-df4cb1c069e1874edd31b4311f1884172cec0e10'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/checkout@v4.3.1':
-        ref: 'v4.3.1'
-        commit: 'sha1-34e114876b0b11c390a56381ad16ebd13914f8d5'
+    'actions/checkout@v4.4.0':
+        ref: 'v4.4.0'
+        commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'
         owner_id: 44036562
         repo_id: 197814629
     'actions/checkout@v6.0.3':
