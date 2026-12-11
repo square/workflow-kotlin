@@ -6,6 +6,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.cash.burst.Burst
+import com.squareup.workflow1.ActionApplied
+import com.squareup.workflow1.ActionProcessingResult
+import com.squareup.workflow1.ActionsExhausted
 import com.squareup.workflow1.RuntimeConfigOptions
 import com.squareup.workflow1.RuntimeConfigOptions.Companion.RuntimeOptions
 import com.squareup.workflow1.Sink
@@ -15,6 +18,7 @@ import com.squareup.workflow1.StatelessWorkflow
 import com.squareup.workflow1.Workflow
 import com.squareup.workflow1.WorkflowAction
 import com.squareup.workflow1.WorkflowExperimentalRuntime
+import com.squareup.workflow1.WorkflowInterceptor.WorkflowSession
 import com.squareup.workflow1.action
 import com.squareup.workflow1.internal.IdCounter
 import com.squareup.workflow1.renderChild
@@ -39,15 +43,42 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       idCounter = IdCounter(),
     )
 
+  /** The root [ComposeRenderContext] of the last composed [renderWorkflow] call. */
+  private var root: ComposeRenderContext<*, *, *>? = null
+
+  /** Stands in for the runtime as the parent of the root workflow. */
+  private val parent =
+    object : ComposeWorkflowParent {
+      override val sessionForChildren: WorkflowSession?
+        get() = null
+
+      override fun onChildRendered(child: ComposeRenderContext<*, *, *>) {
+        root = child
+      }
+
+      override fun onChildActionApplied(
+        child: ComposeRenderContext<*, *, *>,
+        result: ActionApplied<Any?>,
+      ): ActionProcessingResult = result
+    }
+
+  /**
+   * Applies every queued action in the tree, the way the runtime's action loop would between render
+   * passes. Actions are queued by [Sink.send] and don't take effect until this is called.
+   */
+  private fun applyActions() {
+    val root = checkNotNull(root) { "expected renderWorkflow to have been composed" }
+    while (root.applyNextAvailableTreeAction(skipDirtyNodes = false) != ActionsExhausted) {}
+  }
+
   @Test
-  fun skips_render_when_props_and_onOutput_unchanged() = runTest {
+  fun skips_render_when_props_unchanged() = runTest {
     var renderCount = 0
     val workflow =
       Workflow.stateless<Int, Nothing, Int> { props ->
         renderCount++
         props * 2
       }
-    val onOutput: (Nothing) -> Unit = {}
     // Force the surrounding composable to recompose between calls without changing any of
     // renderWorkflow's parameters. This is what exercises the skipping path: the restart group
     // around renderWorkflow is reachable on recomposition, but its dirty bits show all params
@@ -59,9 +90,9 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = 5,
-          onOutput = onOutput,
+          outputHandler = null,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
@@ -96,16 +127,15 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderCount++
         props * 2
       }
-    val onOutput: (Nothing) -> Unit = {}
     val propsState = mutableStateOf(5)
     val test =
       TestComposition(backgroundScope) {
         renderWorkflow(
           workflow = workflow,
           props = propsState.value,
-          onOutput = onOutput,
+          outputHandler = null,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
@@ -126,22 +156,24 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
   }
 
   @Test
-  fun rerenders_when_onOutput_changes() = runTest {
+  fun does_not_rerender_when_output_handler_changes_if_skipping() = runTest {
     var renderCount = 0
     val workflow =
       Workflow.stateless<Int, Nothing, Int> { props ->
         renderCount++
         props * 2
       }
-    val onOutputState = mutableStateOf<((Nothing) -> Unit)?>(null)
+    val handlerState = mutableStateOf<((Nothing) -> WorkflowAction<*, *, *>)?>(null)
+    val skipping =
+      RuntimeConfigOptions.COMPOSE_RUNTIME_SKIPPING in config.runtimeOptions.runtimeConfig
     val test =
       TestComposition(backgroundScope) {
         renderWorkflow(
           workflow = workflow,
           props = 5,
-          onOutput = onOutputState.value,
+          outputHandler = handlerState.value,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
@@ -149,13 +181,11 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       assertEquals(10, test.recompose())
       assertEquals(1, renderCount)
 
-      onOutputState.value = {}
+      // The handler is stored on the session, so a new one doesn't require rendering the workflow
+      // again.
+      handlerState.value = { WorkflowAction.noAction<Any?, Any?, Any?>() }
       assertEquals(10, test.recompose())
-      assertEquals(2, renderCount)
-
-      onOutputState.value = {}
-      assertEquals(10, test.recompose())
-      assertEquals(3, renderCount)
+      assertEquals(if (skipping) 1 else 2, renderCount)
     } finally {
       test.close()
     }
@@ -181,15 +211,14 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
 
         override fun snapshotState(state: Int): Snapshot? = null
       }
-    val onOutput: (Nothing) -> Unit = {}
     val test =
       TestComposition(backgroundScope) {
         renderWorkflow(
           workflow = workflow,
           props = 5,
-          onOutput = onOutput,
+          outputHandler = null,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
@@ -199,14 +228,17 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       val sink = checkNotNull(capturedSink) { "expected actionSink to be captured during render" }
 
       // Sending an action that updates state should invalidate renderWorkflow's restart group,
-      // forcing a new render even though props/onOutput are unchanged.
+      // forcing a new render even though props are unchanged.
       println("OMG test: setting state")
       sink.send(action("setStateTo3") { state = 3 })
+      applyActions()
       println("OMG test: triggering recompose")
       assertEquals(8, test.recompose())
       assertEquals(2, renderCount)
 
       sink.send(action("setStateTo10") { state = 10 })
+
+      applyActions()
       assertEquals(15, test.recompose())
       assertEquals(3, renderCount)
     } finally {
@@ -251,7 +283,6 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
 
         override fun snapshotState(state: Unit): Snapshot? = null
       }
-    val onOutput: (Nothing) -> Unit = {}
     val test =
       TestComposition(backgroundScope) {
         withCompositionLocals(LocalRootRecomposeScope provides currentRecomposeScope) {
@@ -259,9 +290,9 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
           renderWorkflow(
               workflow = parentWorkflow,
               props = 5,
-              onOutput = onOutput,
+              outputHandler = null,
               config = skippingConfig,
-              parentSession = null,
+              parent = parent,
               renderKey = "",
             )
             .also { println("OMG test: new root rendering: $it") }
@@ -273,15 +304,17 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       val sink = checkNotNull(capturedSink) { "expected actionSink to be captured during render" }
 
       // Sending an action that updates state should invalidate renderWorkflow's restart group,
-      // forcing a new render even though props/onOutput are unchanged.
+      // forcing a new render even though props are unchanged.
       println("OMG test: setting state…")
       sink.send(action("setStateTo3") { state = 3 })
+      applyActions()
       println("OMG test: triggering recompose")
       assertEquals(8, test.recompose())
       assertEquals(2, renderCount)
 
       println("OMG test: setting state again…")
       sink.send(action("setStateTo10") { state = 10 })
+      applyActions()
       assertEquals(15, test.recompose())
       assertEquals(3, renderCount)
     } finally {
@@ -359,7 +392,6 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
 
         override fun snapshotState(state: Unit): Snapshot? = null
       }
-    val onOutput: (Nothing) -> Unit = {}
     val test =
       TestComposition(backgroundScope) {
         withCompositionLocals(LocalRootRecomposeScope provides currentRecomposeScope) {
@@ -367,9 +399,9 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
           renderWorkflow(
               workflow = parentWorkflow,
               props = 5,
-              onOutput = onOutput,
+              outputHandler = null,
               config = skippingConfig,
-              parentSession = null,
+              parent = parent,
               renderKey = "",
             )
             .also { println("OMG test: new root rendering: $it") }
@@ -382,9 +414,10 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       val sink = checkNotNull(capturedSink) { "expected actionSink to be captured during render" }
 
       // Sending an action that updates state should invalidate renderWorkflow's restart group,
-      // forcing a new render even though props/onOutput are unchanged.
+      // forcing a new render even though props are unchanged.
       println("OMG test: setting state…")
       sink.send(action("setStateTo3") { state = 3 })
+      applyActions()
       println("OMG test: triggering recompose")
       assertEquals(33, test.recompose())
       expectedRenderCount += if (isSkipping) 3 else 9
@@ -392,6 +425,7 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
 
       println("OMG test: setting state again…")
       sink.send(action("setStateTo10") { state = 10 })
+      applyActions()
       assertEquals(40, test.recompose())
       expectedRenderCount += if (isSkipping) 3 else 9
       assertEquals(expectedRenderCount, renderCount)
@@ -437,9 +471,9 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = Props(),
-          onOutput = null,
+          outputHandler = null,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
@@ -449,6 +483,8 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       assertEquals(0, propsEqualsCount)
 
       capturedSink!!.send(action("setStateTo3") { state = 3 })
+
+      applyActions()
 
       assertEquals(3, test.recompose())
       assertEquals(1, propsEqualsCount)
@@ -496,9 +532,9 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = props,
-          onOutput = null,
+          outputHandler = null,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
@@ -556,9 +592,9 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
         renderWorkflow(
           workflow = workflow,
           props = props,
-          onOutput = null,
+          outputHandler = null,
           config = skippingConfig,
-          parentSession = null,
+          parent = parent,
           renderKey = "",
         )
       }
