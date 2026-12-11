@@ -50,7 +50,8 @@ internal class ComposeWorkflowNode<P, O, R>(
     baseContext = baseContext,
     interceptor = interceptor,
     emitAppliedActionToParent = emitAppliedActionToParent,
-  ) {
+  ),
+  ComposeWorkflowParent {
   private val dispatcher =
     WorkStealingDispatcher(
       scope.coroutineContext[ContinuationInterceptor] ?: Dispatchers.Unconfined
@@ -74,23 +75,25 @@ internal class ComposeWorkflowNode<P, O, R>(
   override val session: WorkflowSession
     get() = rootContext
 
-  /** Connects the root workflow's session to the rest of the runtime. */
-  private val compositionParent =
-    object : ComposeWorkflowParent {
-      override val sessionForChildren: WorkflowSession?
-        get() = parent
+  // region ComposeWorkflowParent implementation
+  // This node is the parent of the root workflow's session: it connects that session to the rest
+  // of the runtime.
 
-      override fun onChildRendered(child: ComposeRenderContext<*, *, *>) {
-        @Suppress("UNCHECKED_CAST")
-        rootContext = child as ComposeRenderContext<P, O, R>
-      }
+  override val sessionForChildren: WorkflowSession?
+    get() = parent
 
-      @Suppress("UNCHECKED_CAST")
-      override fun onChildActionApplied(
-        child: ComposeRenderContext<*, *, *>,
-        result: ActionApplied<Any?>,
-      ): ActionProcessingResult = emitAppliedActionToParent(result as ActionApplied<O>)
-    }
+  override fun onChildRendered(child: ComposeRenderContext<*, *, *>) {
+    @Suppress("UNCHECKED_CAST")
+    rootContext = child as ComposeRenderContext<P, O, R>
+  }
+
+  @Suppress("UNCHECKED_CAST")
+  override fun onChildActionApplied(
+    child: ComposeRenderContext<*, *, *>,
+    result: ActionApplied<Any?>,
+  ): ActionProcessingResult = emitAppliedActionToParent(result as ActionApplied<O>)
+
+  // endregion
 
   init {
     val composableRuntimeConfig =
@@ -113,7 +116,7 @@ internal class ComposeWorkflowNode<P, O, R>(
           props = props,
           outputHandler = null,
           renderKey = "",
-          parent = compositionParent,
+          parent = this@ComposeWorkflowNode,
           config = composableRuntimeConfig,
         )
       }
