@@ -45,8 +45,11 @@ jobs:
         include:
           - language: actions
             build-mode: none
-          - language: java-kotlin
-            build-mode: autobuild
+          # Temporarily disable Java/Kotlin CodeQL analysis because current CodeQL releases,
+          # including nightly, do not support this repo's Kotlin 2.5.0 toolchain.
+          # TODO(CLF-1370): Re-enable this entry once CodeQL supports Kotlin 2.5.0.
+          # - language: java-kotlin
+          #   build-mode: autobuild
           - language: ruby
             build-mode: none
         # CodeQL supports the following values keywords for 'language': 'actions', 'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'ruby', 'rust', 'swift'
