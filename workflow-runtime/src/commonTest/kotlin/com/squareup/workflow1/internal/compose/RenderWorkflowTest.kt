@@ -18,6 +18,7 @@ import com.squareup.workflow1.StatelessWorkflow
 import com.squareup.workflow1.Workflow
 import com.squareup.workflow1.WorkflowAction
 import com.squareup.workflow1.WorkflowExperimentalRuntime
+import com.squareup.workflow1.WorkflowInterceptor
 import com.squareup.workflow1.WorkflowInterceptor.WorkflowSession
 import com.squareup.workflow1.action
 import com.squareup.workflow1.internal.IdCounter
@@ -25,6 +26,7 @@ import com.squareup.workflow1.renderChild
 import com.squareup.workflow1.stateless
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 
 @OptIn(WorkflowExperimentalRuntime::class)
@@ -186,6 +188,143 @@ internal class RenderWorkflowTest(val config: TestConfig = TestConfig.COMPOSE_SK
       handlerState.value = { WorkflowAction.noAction<Any?, Any?, Any?>() }
       assertEquals(10, test.recompose())
       assertEquals(if (skipping) 1 else 2, renderCount)
+    } finally {
+      test.close()
+    }
+  }
+
+  @Test
+  fun child_output_uses_newest_handler_when_child_render_is_skipped() = runTest {
+    var childRenderCount = 0
+    var childSink: Sink<WorkflowAction<Unit, Unit, String>>? = null
+    var parentSink: Sink<WorkflowAction<Int, Int, Nothing>>? = null
+    val handledByRenderPass = mutableListOf<Int>()
+    val childWorkflow =
+      object : StatefulWorkflow<Unit, Unit, String, Unit>() {
+        override fun initialState(props: Unit, snapshot: Snapshot?) = Unit
+
+        override fun render(
+          renderProps: Unit,
+          renderState: Unit,
+          context: RenderContext<Unit, Unit, String>,
+        ) {
+          childRenderCount++
+          childSink = context.actionSink
+        }
+
+        override fun snapshotState(state: Unit): Snapshot? = null
+      }
+    val parentWorkflow =
+      object : StatefulWorkflow<Int, Int, Nothing, Int>() {
+        override fun initialState(props: Int, snapshot: Snapshot?): Int = 0
+
+        override fun render(
+          renderProps: Int,
+          renderState: Int,
+          context: RenderContext<Int, Int, Nothing>,
+        ): Int {
+          parentSink = context.actionSink
+          // Captures renderState on purpose, to identify which render pass created the handler
+          // that ran.
+          context.renderChild(childWorkflow) {
+            action("onChildOutput") { handledByRenderPass += renderState }
+          }
+          return renderState
+        }
+
+        override fun snapshotState(state: Int): Snapshot? = null
+      }
+    val test =
+      TestComposition(backgroundScope) {
+        renderWorkflow(
+          workflow = parentWorkflow,
+          props = 5,
+          outputHandler = null,
+          config = skippingConfig,
+          parent = parent,
+          renderKey = "",
+        )
+      }
+    try {
+      assertEquals(0, test.recompose())
+      assertEquals(1, childRenderCount)
+
+      // Render the parent again, which passes the child a new handler. The child's props didn't
+      // change, so its render is skipped when skipping is enabled.
+      checkNotNull(parentSink).send(action("increment") { state += 1 })
+      applyActions()
+      assertEquals(1, test.recompose())
+      val skipping =
+        RuntimeConfigOptions.COMPOSE_RUNTIME_SKIPPING in config.runtimeOptions.runtimeConfig
+      assertEquals(if (skipping) 1 else 2, childRenderCount)
+
+      checkNotNull(childSink).send(action("emit") { setOutput("output") })
+      applyActions()
+      assertEquals(listOf(1), handledByRenderPass)
+    } finally {
+      test.close()
+    }
+  }
+
+  @Test
+  fun reports_queued_actions_as_dropped_when_child_stops_being_rendered() = runTest {
+    val dropped = mutableListOf<WorkflowAction<*, *, *>>()
+    val interceptor =
+      object : WorkflowInterceptor {
+        override fun <P, S, O> onSessionCancelled(
+          cause: CancellationException?,
+          droppedActions: List<WorkflowAction<P, S, O>>,
+          session: WorkflowSession,
+        ) {
+          dropped += droppedActions
+        }
+      }
+    var childSink: Sink<WorkflowAction<Unit, Int, Nothing>>? = null
+    val childWorkflow =
+      object : StatefulWorkflow<Unit, Int, Nothing, Unit>() {
+        override fun initialState(props: Unit, snapshot: Snapshot?): Int = 0
+
+        override fun render(
+          renderProps: Unit,
+          renderState: Int,
+          context: RenderContext<Unit, Int, Nothing>,
+        ) {
+          childSink = context.actionSink
+        }
+
+        override fun snapshotState(state: Int): Snapshot? = null
+      }
+    val parentWorkflow =
+      Workflow.stateless<Boolean, Nothing, Unit> { renderChild ->
+        if (renderChild) renderChild(childWorkflow)
+      }
+    val renderChild = mutableStateOf(true)
+    val test =
+      TestComposition(backgroundScope) {
+        renderWorkflow(
+          workflow = parentWorkflow,
+          props = renderChild.value,
+          outputHandler = null,
+          config =
+            WorkflowComposableRuntimeConfig(
+              runtimeConfig = config.runtimeOptions.runtimeConfig,
+              workflowInterceptor = interceptor,
+              idCounter = IdCounter(),
+            ),
+          parent = parent,
+          renderKey = "",
+        )
+      }
+    try {
+      test.recompose()
+
+      // Queue an action, then stop rendering the child before the action is applied.
+      val queuedAction = action<Unit, Int, Nothing>("increment") { state += 1 }
+      checkNotNull(childSink).send(queuedAction)
+      renderChild.value = false
+      test.recompose()
+
+      assertEquals(listOf<WorkflowAction<*, *, *>>(queuedAction), dropped)
     } finally {
       test.close()
     }

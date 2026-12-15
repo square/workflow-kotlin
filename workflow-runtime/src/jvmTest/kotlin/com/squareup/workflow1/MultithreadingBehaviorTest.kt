@@ -52,10 +52,9 @@ class MultithreadingBehaviorTest(private val runtime: RuntimeOptions = NONE) {
   }
 
   /**
-   * Deterministically interleaves a render pass that handles new props with an action sent to the
-   * same workflow from another thread. In the compose runtime the render pass runs inside the
-   * Recomposer's mutable snapshot, so its props write must not conflict with the action's state
-   * write, which happens outside that snapshot.
+   * Sends an action from another thread while the workflow renders with new props, interleaved
+   * deterministically. Verifies that the eventual rendering reflects both the new props and the
+   * action's state change.
    */
   @Test
   fun action_sent_from_another_thread_during_render_pass_is_not_lost() = runTest {

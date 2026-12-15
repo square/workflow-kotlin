@@ -123,9 +123,9 @@ private constructor(
   private var trapdoor: Trapdoor? by threadLocalOf { null }
 
   /**
-   * Effectively a `MutableState` that holds not only the actual workflow state, but also the last-
-   * seen `props`. See the docs on [WorkflowSnapshotState] for more info about why we're using a
-   * custom state object.
+   * Holds the workflow's state, the last-seen props, and the output handler its parent supplied.
+   * See the docs on [WorkflowSnapshotState] for more info about why we're using a custom state
+   * object.
    */
   private val state: WorkflowSnapshotState
 
@@ -138,9 +138,14 @@ private constructor(
   private val eventActionsChannel = Channel<WorkflowAction<P, Any?, O>>(capacity = UNLIMITED)
 
   /**
-   * The child sessions this workflow rendered during its last render pass, in render order. Rebuilt
-   * on every render pass by [renderSelf] and [onChildRendered], and only ever touched on the
-   * runtime thread.
+   * The child sessions this workflow rendered during its last render pass. Each call to
+   * [renderSelf] rebuilds this list in `renderChild` call order, via [onChildRendered], including
+   * children whose own render is skipped. It is only ever accessed from the runtime loop, so never
+   * concurrently.
+   *
+   * The list is updated directly during composition, not when the composition is applied. That's
+   * safe because this runtime never discards a composition and keeps running: an exception thrown
+   * during a render pass fails the whole runtime.
    *
    * Compose has a dedicated mechanism for building a tree like this out of a composition: emitting
    * nodes with `ComposeNode` and maintaining the tree with a custom `Applier`. We don't use it
@@ -277,7 +282,7 @@ private constructor(
    * Children are registered first, in render order, to match the traditional runtime's
    * `SubtreeManager`.
    *
-   * Must only be called between render passes, on the runtime thread.
+   * Must only be called between render passes, from the runtime loop.
    */
   fun registerTreeActionSelectors(selector: SelectBuilder<ActionProcessingResult>) {
     for (i in children.indices) {
@@ -290,7 +295,7 @@ private constructor(
    * Applies the first action that is immediately available from this workflow or any of its
    * children, without suspending. Returns [ActionsExhausted] if there are none.
    *
-   * Must only be called between render passes, on the runtime thread.
+   * Must only be called between render passes, from the runtime loop.
    */
   fun applyNextAvailableTreeAction(skipDirtyNodes: Boolean): ActionProcessingResult {
     // TODO(CLF-718): Track per-session dirtiness so skipDirtyNodes can skip this subtree like the
@@ -416,21 +421,35 @@ private constructor(
     trapdoor ?: error("Cannot perform $operationName on RenderContext outside of render pass.")
 
   private fun onDisposed() {
-    config.workflowInterceptor?.onSessionCancelled<P, Any?, O>(
+    // Report any actions that were queued but will now never be applied, like the traditional
+    // runtime's StatefulWorkflowNode.cancel does.
+    // TODO(CLF-653): Close eventActionsChannel, so actions sent after this point are reported too.
+    var droppedActions: MutableList<WorkflowAction<P, Any?, O>>? = null
+    var nextAction = eventActionsChannel.tryReceive().getOrNull()
+    while (nextAction != null) {
+      if (droppedActions == null) droppedActions = mutableListOf()
+      droppedActions += nextAction
+      nextAction = eventActionsChannel.tryReceive().getOrNull()
+    }
+
+    config.workflowInterceptor?.onSessionCancelled(
       cause = null,
-      // TODO(CLF-653): Close eventActionsChannel and report any queued actions here.
-      droppedActions = emptyList(),
+      droppedActions = droppedActions ?: emptyList(),
       session = this,
     )
   }
 
   /**
-   * Applies [action] to this workflow's state and, if it produced an output, passes the result to
-   * the parent via [ComposeWorkflowParent.onChildActionApplied]. Mirrors the traditional runtime's
+   * Applies [action] to this workflow's state. If the action emitted an output, or partial tree
+   * rendering is enabled, the result is then passed to the parent via
+   * [ComposeWorkflowParent.onChildActionApplied]. Mirrors the traditional runtime's
    * `StatefulWorkflowNode.applyAction`.
    *
+   * The result, whether returned or passed to the parent, reports a state change if either this
+   * workflow's state changed or [childResult] reported one.
+   *
    * @param childResult The result of the child action that produced the output [action] was created
-   *   from, if any. Its `stateChanged` is aggregated into the returned result.
+   *   from, if any.
    */
   @Suppress("UNCHECKED_CAST")
   private fun applyAction(

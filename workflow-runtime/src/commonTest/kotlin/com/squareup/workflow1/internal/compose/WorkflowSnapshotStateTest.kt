@@ -338,7 +338,7 @@ internal class WorkflowSnapshotStateTest {
   }
 
   @Test
-  fun applyAction_with_explicit_null_output_returns_null_output_box() {
+  fun applyAction_preserves_explicit_null_output() {
     val state = WorkflowSnapshotState(props = "p", state = "s")
     val emitNull: WorkflowAction<Any?, Any?, Any?> = action("emitNull") { setOutput(null) }
     val applied =

@@ -18,7 +18,7 @@ import com.squareup.workflow1.applyTo
  *
  * [updateAndGetState] and [updateOutputHandler] are called from inside the render pass (i.e. inside
  * the Recomposer's mutable snapshot), and [applyAction] is called from the runtime's action loop,
- * between render passes. They all run on the runtime thread, so the writes never race each other.
+ * between render passes. They all run in the runtime loop, so the writes never race each other.
  */
 internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
   private var record = Record(props, state)
@@ -33,7 +33,9 @@ internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
   /** Returns the workflow's current state without notifying read observers. */
   fun peekState(): Any? = record.withCurrent { it.state }
 
-  /** Returns the handler last passed to [updateOutputHandler], without notifying read observers. */
+  /**
+   * Returns the output handler visible in the current snapshot, without notifying read observers.
+   */
   fun peekOutputHandler(): ((Any?) -> WorkflowAction<*, *, *>)? = record.withCurrent {
     it.outputHandler
   }
@@ -78,8 +80,8 @@ internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
     var oldProps: Any? = null
     var oldState: Any? = null
 
-    // Avoid recording a read since that would make the write below a backwards write, and
-    // potentially trigger and infinite recomposition loop.
+    // Read the record without registering an observer. Otherwise the write below could invalidate
+    // the same composition and keep it recomposing.
     record.withCurrent {
       oldProps = it.props
       oldState = it.state
@@ -89,8 +91,8 @@ internal class WorkflowSnapshotState(props: Any?, state: Any?) : StateObject {
     val propsChanged = didPropsChange == true || (didPropsChange == null && oldProps != newProps)
     if (propsChanged) {
       newState = onPropsChanged(oldProps, oldState)
-      // Only perform a state write if necessary. Note there is no additional cost to updating all
-      // record fields if we have to update one, so we just write them all every time.
+      // Only perform a state write if necessary. Note there is no additional cost to updating both
+      // props and state if we have to update one, so we just write them both every time.
       record.writable(this) {
         props = newProps
         state = newState

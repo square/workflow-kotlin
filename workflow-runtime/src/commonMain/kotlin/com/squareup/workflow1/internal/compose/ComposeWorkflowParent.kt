@@ -13,18 +13,22 @@ import com.squareup.workflow1.WorkflowInterceptor.WorkflowSession
  * single argument that never changes for the lifetime of the session.
  */
 internal interface ComposeWorkflowParent {
-  /** The session that workflows rendered by this parent report as [WorkflowSession.parent]. */
+  /**
+   * The session exposed as [WorkflowSession.parent] to each workflow this parent renders. Null when
+   * there is no enclosing workflow session.
+   */
   val sessionForChildren: WorkflowSession?
 
   /**
-   * Called synchronously, during composition, every time this parent renders [child], in render
-   * order. The parent uses it to find the action queues of its children.
+   * Called synchronously, during composition, when this parent renders [child] or reuses its cached
+   * rendering because the child's render was skipped. Calls arrive in render order. The parent uses
+   * them to find the action queues of its children.
    */
   fun onChildRendered(child: ComposeRenderContext<*, *, *>)
 
   /**
-   * Called on the runtime thread, between render passes, with the result of an action that [child]
-   * applied and that its parent needs to see. If the result has an output, it has not yet been
+   * Called from the runtime loop, between render passes, when an action applied by [child] emitted
+   * an output or partial tree rendering is enabled. If [result] has an output, it has not yet been
    * passed to the handler the parent gave to `renderChild`.
    */
   fun onChildActionApplied(

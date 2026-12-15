@@ -159,8 +159,8 @@ internal class ComposeWorkflowNode<P, O, R>(
   }
 
   override fun registerTreeActionSelectors(selector: SelectBuilder<ActionProcessingResult>) {
-    // Every workflow session in the composition queues its own actions, and applies them on this
-    // thread when selected, exactly like the traditional runtime.
+    // The root session registers its descendants in render order before registering its own action
+    // queue.
     rootContext.registerTreeActionSelectors(selector)
 
     with(selector) {
