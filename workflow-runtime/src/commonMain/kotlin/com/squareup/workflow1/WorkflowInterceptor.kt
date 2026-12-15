@@ -431,7 +431,7 @@ internal fun <P, S, O, R> WorkflowInterceptor.intercept(
           proceeded = true
           next = intercepted
         }
-        return if (proceeded) next else WorkflowAction.noAction()
+        return if (proceeded) next else WorkflowAction.noAction<P, S, O>()
       }
 
       override fun toString(): String = "InterceptedWorkflow($workflow, ${this@intercept})"

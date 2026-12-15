@@ -5,7 +5,6 @@ package com.squareup.workflow1.testing
 import app.cash.turbine.Event.Item
 import app.cash.turbine.test
 import com.squareup.workflow1.Worker
-import com.squareup.workflow1.testing.WorkflowTestRuntime.Companion.DEFAULT_TIMEOUT_MS
 import kotlin.time.DurationUnit.MILLISECONDS
 import kotlin.time.toDuration
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -13,6 +12,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
+
+private const val DEFAULT_TIMEOUT_MS: Long = 500
 
 public interface WorkerTester<T> {
 

@@ -14,6 +14,7 @@ import com.squareup.workflow1.ActionProcessingResult
 import com.squareup.workflow1.ActionsExhausted
 import com.squareup.workflow1.RuntimeConfig
 import com.squareup.workflow1.TreeSnapshot
+import com.squareup.workflow1.TreeSnapshot.Format.COMPOSE
 import com.squareup.workflow1.Workflow
 import com.squareup.workflow1.WorkflowInterceptor
 import com.squareup.workflow1.WorkflowInterceptor.WorkflowSession
@@ -132,7 +133,7 @@ internal class ComposeWorkflowNode<P, O, R>(
   override fun snapshot(): TreeSnapshot {
     val savedValues = saveableStateRegistry.performSave()
     val snapshot = savedValuesToSnapshot(savedValues)
-    return TreeSnapshot(snapshot, ::emptyMap)
+    return TreeSnapshot(snapshot, ::emptyMap, format = COMPOSE)
   }
 
   override fun registerTreeActionSelectors(selector: SelectBuilder<ActionProcessingResult>) {
@@ -154,9 +155,14 @@ internal class ComposeWorkflowNode<P, O, R>(
     val stateChanged = !recomposeRequests.isEmpty
     if (skipDirtyNodes && stateChanged) return ActionsExhausted
 
-    val nextOutput = outputs.tryReceive().getOrNull() ?: return ActionsExhausted
+    // Null is a valid output, so check whether anything was received before unwrapping.
+    val nextOutput = outputs.tryReceive()
+    if (nextOutput.isFailure) return ActionsExhausted
     val actionApplied =
-      ActionApplied<O>(output = WorkflowOutput(nextOutput), stateChanged = stateChanged)
+      ActionApplied<O>(
+        output = WorkflowOutput(nextOutput.getOrThrow()),
+        stateChanged = stateChanged,
+      )
     return emitAppliedActionToParent(actionApplied)
   }
 

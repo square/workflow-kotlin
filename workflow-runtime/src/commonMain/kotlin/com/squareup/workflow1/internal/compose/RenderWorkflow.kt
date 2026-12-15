@@ -2,7 +2,6 @@ package com.squareup.workflow1.internal.compose
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.RecomposeScope
 import androidx.compose.runtime.currentComposer
@@ -14,6 +13,8 @@ import com.squareup.workflow1.Workflow
 import com.squareup.workflow1.WorkflowExperimentalRuntime
 import com.squareup.workflow1.WorkflowInterceptor.WorkflowSession
 import com.squareup.workflow1.internal.WorkflowNode
+import com.squareup.workflow1.internal.compose.ComposeGroupKeys.RENDER_WORKFLOW_RESTART_GROUP
+import com.squareup.workflow1.internal.compose.ComposeGroupKeys.RENDER_WORKFLOW_SKIP_GROUP
 import com.squareup.workflow1.internal.compose.ComposeRenderContext.Companion.rememberComposeRenderContext
 import com.squareup.workflow1.renderWorkflowIn
 
@@ -39,8 +40,9 @@ internal val LocalRootRecomposeScope = staticCompositionLocalOf<RecomposeScope> 
  * @param renderKey The key passed to the [com.squareup.workflow1.BaseRenderContext.renderChild]
  *   function by the parent workflow. This is only used to construct the child's [WorkflowSession],
  *   and is not used for actual keying. [ComposeRenderContext] does the actual keying.
- * @param onSessionAvailable Invoked once (per callback instance) with the [WorkflowSession] of this
- *   workflow once it's been created.
+ * @param onSessionAvailable Invoked once with the [WorkflowSession] of this workflow when the
+ *   session is first remembered by the composition. Only the callback passed on the first
+ *   composition is used.
  */
 @Suppress("UNCHECKED_CAST")
 @OptIn(WorkflowExperimentalRuntime::class)
@@ -79,14 +81,11 @@ internal fun <PropsT, OutputT, RenderingT> renderWorkflow(
       parentSession = parentSession,
       renderKey = renderKey,
       callerRecomposeScope = recomposeScope,
+      onSessionAvailable = onSessionAvailable,
     )
-
-  if (onSessionAvailable != null) {
-    DisposableEffect(onSessionAvailable, renderContext) {
-      onSessionAvailable(renderContext)
-      onDispose {}
-    }
-  }
+  // Do this before deciding whether to skip, so that even if this pass skips rendering, later
+  // renders and snapshots use the new instance.
+  renderContext.updateWorkflow(workflow)
 
   // Skip re-rendering when possible, but force recompose when new props or onOutput arrive.
   // We use the skippable+restartable variant so internal state-change invalidations trigger a fresh
@@ -135,10 +134,8 @@ private fun renderWorkflowRestartableImpl(
   changed: Int,
 ): Any? {
   // Outer group is restartable: This should wrap the entire body of this function (except the
-  // actual
-  // return statement) and is what defines the recompose scope for producer.
-  // Key chosen "randomly" by mashing on my keyboard.
-  composer.startRestartGroup(23975234)
+  // actual return statement) and is what defines the recompose scope for producer.
+  composer.startRestartGroup(RENDER_WORKFLOW_RESTART_GROUP)
 
   // Only gets set if we end up composing producer this invocation.
   var newValue: Any? = Composer.Empty
@@ -147,8 +144,7 @@ private fun renderWorkflowRestartableImpl(
   // Inner group is necessary to be able to skip calling producer. We need a nested group because we
   // only want to skip calling producer, we still need to do other slot table stuff later to
   // read the cache even if producer is skipped.
-  // Key chosen "randomly" by mashing on my keyboard.
-  composer.startReplaceGroup(-895982)
+  composer.startReplaceGroup(RENDER_WORKFLOW_SKIP_GROUP)
 
   // The changed parameter is a bit set. Each parameter gets 3 bits, starting with the LSB for the
   // first parameter. In each set of three:
@@ -186,13 +182,17 @@ private fun renderWorkflowRestartableImpl(
     renderContext.updateRecomposeScope(recomposeScope)
     composer.recordUsed(recomposeScope)
 
+    // Reuse the change information we already calculated so we don't have to call equals again.
+    // On first composition the dirty bits don't describe the render context's state: it was just
+    // created with these props (so onPropsChanged must not be called), and without an output
+    // handler (so this one must be stored).
+    val inserting = composer.inserting
     newValue =
       renderContext.renderSelf(
         props = props,
         onOutput = onOutput,
-        // Reuse the change information we already calculated so we don't have to call equals again.
-        didPropsChange = (dirty and 0b010) != 0b010,
-        didOnOutputChange = (dirty and 0b010_000) != 0b010_000,
+        didPropsChange = !inserting && (dirty and 0b010) != 0b010,
+        didOnOutputChange = inserting || (dirty and 0b010_000) != 0b010_000,
         composer = composer,
       )
   }

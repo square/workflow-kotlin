@@ -4,18 +4,20 @@ package com.squareup.workflow1.internal.compose
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ExperimentalComposeRuntimeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RecomposeScope
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.currentCompositeKeyHashCode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.SaverScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.toString
 import com.squareup.workflow1.BaseRenderContext
 import com.squareup.workflow1.RenderContext
 import com.squareup.workflow1.RuntimeConfig
@@ -32,6 +34,7 @@ import com.squareup.workflow1.hookChildOutputAction
 import com.squareup.workflow1.identifier
 import com.squareup.workflow1.intercept
 import com.squareup.workflow1.internal.Lock
+import com.squareup.workflow1.internal.compose.ComposeGroupKeys.RENDER_CONTEXT_CHILD_GROUP
 import com.squareup.workflow1.internal.compose.TraceLabels.InitialState
 import com.squareup.workflow1.internal.compose.TraceLabels.OnPropsChanged
 import com.squareup.workflow1.internal.compose.TraceLabels.SendAction
@@ -58,7 +61,7 @@ import kotlinx.coroutines.CoroutineScope
 @Stable
 internal class ComposeRenderContext<P, O, R>
 private constructor(
-  private val workflow: Workflow<P, O, R>,
+  workflow: Workflow<P, O, R>,
   snapshot: Snapshot?,
   initialProps: P,
   private val workflowScope: CoroutineScope,
@@ -66,12 +69,54 @@ private constructor(
   private val config: WorkflowComposableRuntimeConfig,
   override val parent: WorkflowSession?,
   override val renderKey: String,
+  private val saveableStateRegistry: SaveableStateRegistry?,
+  private val saveableStateKey: String,
+  private val onSessionAvailable: ((WorkflowSession) -> Unit)?,
 ) :
-  BaseRenderContext<P, Any?, O>, Sink<WorkflowAction<P, Any?, O>>, WorkflowSession, RecomposeScope {
+  BaseRenderContext<P, Any?, O>,
+  Sink<WorkflowAction<P, Any?, O>>,
+  WorkflowSession,
+  RecomposeScope,
+  RememberObserver {
+
+  constructor(
+    saveableStateRegistry: SaveableStateRegistry?,
+    saveableStateKey: String,
+    workflow: Workflow<P, O, R>,
+    initialProps: P,
+    workflowScope: CoroutineScope,
+    parentRecomposeScope: RecomposeScope,
+    config: WorkflowComposableRuntimeConfig,
+    parent: WorkflowSession?,
+    renderKey: String,
+    onSessionAvailable: ((WorkflowSession) -> Unit)?,
+  ) : this(
+    snapshot =
+      saveableStateRegistry?.let { restoreFromRegistry(saveableStateRegistry, saveableStateKey) },
+    saveableStateRegistry = saveableStateRegistry,
+    saveableStateKey = saveableStateKey,
+    onSessionAvailable = onSessionAvailable,
+    workflow = workflow,
+    initialProps = initialProps,
+    workflowScope = workflowScope,
+    parentRecomposeScope = parentRecomposeScope,
+    config = config,
+    parent = parent,
+    renderKey = renderKey,
+  )
 
   private var recomposeScope: RecomposeScope? = null
+  private var stateRegistryEntry: SaveableStateRegistry.Entry? = null
 
-  private val interceptedWorkflow: StatefulWorkflow<P, Any?, O, R>
+  /**
+   * The most recent instance of the workflow passed by the parent. Only its identity is tied to the
+   * session, so a parent can render a new instance at any time (see [updateWorkflow]).
+   */
+  private var workflow: Workflow<P, O, R> = workflow
+  private var interceptedWorkflow: StatefulWorkflow<P, Any?, O, R>
+
+  /** Caches the public `RenderContext` that wraps this `BaseRenderContext`. */
+  private val renderContext: StatefulWorkflow.RenderContext<P, Any?, O>
   private val applyActionLock = Lock()
 
   /** Helper for calling into Compose code from non-compose code. */
@@ -106,15 +151,12 @@ private constructor(
   // endregion
 
   init {
-    @Suppress("UNCHECKED_CAST")
-    val statefulWorkflow = workflow.asStatefulWorkflow() as StatefulWorkflow<P, Any?, O, R>
-    val interceptor = config.workflowInterceptor
-
-    interceptor?.onSessionStarted(workflowScope = workflowScope, session = this)
-
-    interceptedWorkflow =
-      interceptor?.intercept(workflow = statefulWorkflow, workflowSession = this)
-        ?: statefulWorkflow
+    config.workflowInterceptor?.onSessionStarted(workflowScope = workflowScope, session = this)
+    interceptedWorkflow = interceptWorkflow(workflow)
+    // interceptedWorkflow is only passed for type inference, the context does not actually use or
+    // retain the instance for anything, so this wrapper does not need to be recreated by
+    // updateWorkflow().
+    renderContext = RenderContext(this, interceptedWorkflow)
 
     val initialState =
       config.workflowTracer.trace(InitialState) {
@@ -125,6 +167,55 @@ private constructor(
         )
       }
     state = WorkflowSnapshotState(props = initialProps, onOutput = null, state = initialState)
+  }
+
+  /**
+   * Switches to [newWorkflow] if the parent rendered a different instance than last time, without
+   * resetting the session. Analogous to `StatefulWorkflowNode.maybeUpdateCachedWorkflowInstance` in
+   * the traditional runtime.
+   */
+  fun updateWorkflow(newWorkflow: Workflow<P, O, R>) {
+    if (newWorkflow !== workflow) {
+      workflow = newWorkflow
+      interceptedWorkflow = interceptWorkflow(newWorkflow)
+    }
+  }
+
+  private fun interceptWorkflow(workflow: Workflow<P, O, R>): StatefulWorkflow<P, Any?, O, R> {
+    @Suppress("UNCHECKED_CAST")
+    val statefulWorkflow = workflow.asStatefulWorkflow() as StatefulWorkflow<P, Any?, O, R>
+    return config.workflowInterceptor?.intercept(
+      workflow = statefulWorkflow,
+      workflowSession = this,
+    ) ?: statefulWorkflow
+  }
+
+  override fun onRemembered() {
+    onSessionAvailable?.invoke(this)
+
+    if (saveableStateRegistry != null) {
+      // Saving and restoring from the registry manually, instead of using rememberSaveable, saves
+      // a lot on allocations and is faster too (see
+      // https://github.com/square/workflow-kotlin/pull/1572).
+      check(stateRegistryEntry == null)
+      stateRegistryEntry =
+        saveableStateRegistry.registerProvider(saveableStateKey) {
+          interceptedWorkflow.snapshotState(state.peekState())
+        }
+    }
+  }
+
+  override fun onForgotten() {
+    if (saveableStateRegistry != null) {
+      stateRegistryEntry?.unregister()
+      stateRegistryEntry = null
+    }
+
+    onDisposed()
+  }
+
+  override fun onAbandoned() {
+    onDisposed()
   }
 
   @Suppress("UNCHECKED_CAST")
@@ -152,11 +243,7 @@ private constructor(
         }
       }
     return interceptedWorkflow
-      .render(
-        renderProps = props as P,
-        renderState = currentState,
-        context = RenderContext(this, interceptedWorkflow),
-      )
+      .render(renderProps = props as P, renderState = currentState, context = renderContext)
       .also { trapdoor = null }
   }
 
@@ -167,7 +254,7 @@ private constructor(
   override fun runningSideEffect(key: String, sideEffect: suspend CoroutineScope.() -> Unit) {
     // We pass the key as the movable data key instead of just passing it to LaunchedEffect since
     // we want this group to be movable, not just restartable.
-    requireTrapdoor("runningSideEffect").inMovableGroup(GROUP_KEY, key) {
+    requireTrapdoor("runningSideEffect").inMovableGroup(RENDER_CONTEXT_CHILD_GROUP, key) {
       // Can't use sideEffect as key since it is allocated anew every render pass, so it will always
       // be different.
       LaunchedEffect(Unit, block = sideEffect)
@@ -180,7 +267,7 @@ private constructor(
     vararg inputs: Any?,
     calculation: () -> ResultT,
   ): ResultT =
-    requireTrapdoor("remember").inMovableGroup(GROUP_KEY, key) {
+    requireTrapdoor("remember").inMovableGroup(RENDER_CONTEXT_CHILD_GROUP, key) {
       // RememberStore (the traditional runtime's implementation of this call) keys the lifetime of
       // the memoization off the result type and inputs in addition to the explicit key. The data
       // key is only used to keep the memoized state consistent as the order and number of calls to
@@ -188,6 +275,12 @@ private constructor(
       // particular remember call, so they don't need to be part of the data key. We use a separate
       // key call since it's simpler than correctly folding multiple objects into a single data key
       // (which requires calling Composer.joinKey).
+      //
+      // Don't collapse this into a single `remember(resultType, *inputs)`: mixing a regular
+      // argument with a spread compiles to a SpreadBuilder, which allocates 4 objects per call.
+      // This form allocates only 1 (the copy for `*inputs`), since the Compose compiler lowers key
+      // calls without allocating. Benchmarks confirmed this form is faster and allocates less:
+      // https://github.com/square/workflow-kotlin/pull/1585
       key(resultType, *inputs) { remember(*inputs, calculation = calculation) }
     }
 
@@ -199,7 +292,7 @@ private constructor(
   ): ChildRenderingT =
     requireTrapdoor("renderChild")
       // child.identifier is usually cached by Workflow so calling it on recomposition is cheap.
-      .inMovableGroup(GROUP_KEY, child.identifier, key) {
+      .inMovableGroup(RENDER_CONTEXT_CHILD_GROUP, child.identifier, key) {
         // Memoize the onOutput function so that renderChild can skip whenever possible.
         val updatedHandler by rememberUpdatedState(handler)
         val childOnOutput: (ChildOutputT) -> Unit = remember {
@@ -262,19 +355,7 @@ private constructor(
     }
   }
 
-  private fun snapshot(): Snapshot? = interceptedWorkflow.snapshotState(state.peekState())
-
   companion object {
-    /**
-     * Hard-coded group key used for all groups that are created by [ComposeRenderContext]s. All
-     * _types_ of children (child workflows, side effects, etc) must use the same group key so that
-     * they can be moved among each other correctly.
-     *
-     * In most Compose code, this key would be generated by the compiler as a hash of the source
-     * location of the function.
-     */
-    private const val GROUP_KEY = -9287345
-
     @Composable
     fun <P, O, R> rememberComposeRenderContext(
       workflow: Workflow<P, O, R>,
@@ -283,62 +364,35 @@ private constructor(
       parentSession: WorkflowSession?,
       renderKey: String,
       callerRecomposeScope: RecomposeScope,
+      onSessionAvailable: ((WorkflowSession) -> Unit)?,
     ): ComposeRenderContext<P, O, R> {
       val workflowScope = rememberCoroutineScope()
-      val renderContext: ComposeRenderContext<P, O, R> =
-        rememberSaveable(
-          saver =
-            Saver(
-              initialProps = initialProps,
-              workflow = workflow,
-              workflowScope = workflowScope,
-              parentRecomposeScope = callerRecomposeScope,
-              config = config,
-              parentSession = parentSession,
-              renderKey = renderKey,
-            )
-        ) {
-          ComposeRenderContext(
-            initialProps = initialProps,
-            workflow = workflow,
-            parentRecomposeScope = callerRecomposeScope,
-            workflowScope = workflowScope,
-            config = config,
-            parent = parentSession,
-            renderKey = renderKey,
-            snapshot = null,
-          )
-        }
-
-      // Values remembered by rememberSaveable don't get RememberObserver callbacks so we need to
-      // use an effect for it.
-      DisposableEffect(Unit) { onDispose { renderContext.onDisposed() } }
-
-      return renderContext
+      val saveableStateRegistry = LocalSaveableStateRegistry.current
+      val saveableStateKey = currentCompositeKeyHashCode
+      return remember(saveableStateRegistry) {
+        // 36 taken from compose sources.
+        val stringKey = saveableStateKey.toString(radix = 36)
+        ComposeRenderContext(
+          initialProps = initialProps,
+          workflow = workflow,
+          parentRecomposeScope = callerRecomposeScope,
+          workflowScope = workflowScope,
+          config = config,
+          parent = parentSession,
+          renderKey = renderKey,
+          saveableStateRegistry = saveableStateRegistry,
+          saveableStateKey = stringKey,
+          onSessionAvailable = onSessionAvailable,
+        )
+      }
     }
   }
+}
 
-  private class Saver<P, O, R>(
-    private val initialProps: P,
-    private val workflow: Workflow<P, O, R>,
-    private val workflowScope: CoroutineScope,
-    private val parentRecomposeScope: RecomposeScope,
-    private val config: WorkflowComposableRuntimeConfig,
-    private val parentSession: WorkflowSession?,
-    private val renderKey: String,
-  ) : androidx.compose.runtime.saveable.Saver<ComposeRenderContext<P, O, R>, Snapshot> {
-    override fun restore(value: Snapshot): ComposeRenderContext<P, O, R> =
-      ComposeRenderContext(
-        workflow = workflow,
-        initialProps = initialProps,
-        workflowScope = workflowScope,
-        snapshot = value,
-        parentRecomposeScope = parentRecomposeScope,
-        config = config,
-        parent = parentSession,
-        renderKey = renderKey,
-      )
-
-    override fun SaverScope.save(value: ComposeRenderContext<P, O, R>): Snapshot? = value.snapshot()
-  }
+private fun restoreFromRegistry(
+  saveableStateRegistry: SaveableStateRegistry,
+  key: String,
+): Snapshot? {
+  val restored = saveableStateRegistry.consumeRestored(key) as Snapshot?
+  return restored
 }
