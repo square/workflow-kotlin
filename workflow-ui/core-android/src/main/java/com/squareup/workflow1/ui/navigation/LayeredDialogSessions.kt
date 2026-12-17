@@ -259,7 +259,7 @@ private constructor(
   /** To be called from a container view's [View.onRestoreInstanceState]. */
   public fun onRestoreInstanceState(state: SavedState) {
     if (state.dialogBundles.size == sessions.size) {
-      state.dialogBundles.zip(sessions) { viewState, holder -> holder.restore(viewState) }
+      sessions.forEachIndexed { index, holder -> holder.restore(state.dialogBundles[index]) }
     }
   }
 

@@ -23,7 +23,7 @@ public suspend inline fun retry(
   withTimeoutOrNull(timeout_ms) {
     while (true) {
       try {
-        predicate()
+        val _ = predicate()
         return@withTimeoutOrNull
       } catch (e: NoMatchingViewException) {
         exception =
