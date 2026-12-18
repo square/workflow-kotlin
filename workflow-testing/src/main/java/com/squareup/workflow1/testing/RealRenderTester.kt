@@ -135,7 +135,7 @@ internal class RealRenderTester<PropsT, StateT, OutputT, RenderingT>(
 
   override val workflowTracer: WorkflowTracer? = null
 
-  override fun expectWorkflow(
+  override fun expectWorkflowInternal(
     description: String,
     exactMatch: Boolean,
     matcher: (RenderChildInvocation) -> ChildWorkflowMatch,
