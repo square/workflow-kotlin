@@ -10,6 +10,7 @@ jobs:
   publish-snapshot:
     runs-on: macos-latest
     if: github.repository == 'square/workflow-kotlin'
+    environment: maven-central-snapshot
     timeout-minutes: 90
 
     steps:

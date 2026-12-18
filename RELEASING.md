@@ -39,7 +39,7 @@
    git push -u --tags
    ```
 
-1. Run the `Publish Release` action in the [GitHub Actions](https://github.com/square/workflow-kotlin/actions/workflows/publish-release.yml) page by clicking "run workflow" on the right. Select the appropriate tag.
+1. Run the `Publish Release` action in the [GitHub Actions](https://github.com/square/workflow-kotlin/actions/workflows/publish-release.yml) page by clicking "run workflow" on the right. Select the appropriate tag (e.g. `v0.1.0`); the workflow fails on anything other than a `v*` tag. The job then waits for an approval in the `maven-central-release` environment before it runs.
 
 1. Wait for that publishing job to succeed.
 
