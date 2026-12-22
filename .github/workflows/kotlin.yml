@@ -719,7 +719,7 @@ jobs:
           - 31
     steps:
       - name: Checkout
-        uses: actions/checkout@v4.3.1
+        uses: actions/checkout@v4.4.0
 
       - name: Instrumented tests
         uses: $/.github/actions/gradle-tasks-with-emulator
