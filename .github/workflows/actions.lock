@@ -36,6 +36,9 @@ workflows:
     '.github/workflows/validate-documentation.yml':
         - 'actions/checkout@v6.0.3'
         - 'ruby/setup-ruby@v1.347.0'
+    '.github/workflows/verify-actions-lock.yml':
+        - 'actions/checkout@v6.0.3'
+        - 'github/gh-actions-lock@verify/v0.5.1'
 dependencies:
     'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830':
         ref: 'v4.3.0'
@@ -77,6 +80,11 @@ dependencies:
         commit: 'sha1-8aad20d150bbac5944a9f9d289da16a4b0d87c1e'
         owner_id: 9919
         repo_id: 259445878
+    'github/gh-actions-lock@verify/v0.5.1':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
     'gradle/actions@0723195856401067f7a2779048b490ace7a47d7c':
         ref: 'v5.0.2'
         commit: 'sha1-0723195856401067f7a2779048b490ace7a47d7c'
