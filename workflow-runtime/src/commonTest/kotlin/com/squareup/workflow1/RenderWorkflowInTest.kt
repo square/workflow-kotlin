@@ -2032,7 +2032,7 @@ class RenderWorkflowInTest(
 
       // 2 child actions processed.
       assertEquals(2, childActionAppliedCount, "Expecting 2 child actions to be applied.")
-      if (DRAIN_EXCLUSIVE_ACTIONS in runtimeConfig || COMPOSE_RUNTIME in runtimeConfig) {
+      if (DRAIN_EXCLUSIVE_ACTIONS in runtimeConfig) {
         //  and 2 parent renders - 1 initial (synchronous) and then 1 additional.
         assertEquals(2, parentRenderCount, "Expecting only 2 total renders.")
       } else {
@@ -2210,11 +2210,20 @@ class RenderWorkflowInTest(
 
   @Test
   fun for_drain_exclusive_we_do_not_handle_multiple_actions_in_one_render_if_not_exclusive() {
-    if (runtimeConfig.contains(DRAIN_EXCLUSIVE_ACTIONS)) {
+    // No compose config drains actions, so compose configs render the workflows with the Compose
+    // runtime under a traditional root that does.
+    val composeWorkflows = COMPOSE_RUNTIME in runtimeConfig
+    if (runtimeConfig.contains(DRAIN_EXCLUSIVE_ACTIONS) || composeWorkflows) {
       runTest(dispatcherUsed) {
         if (isUnsupportedConfig) return@runTest
 
-        check(runtimeConfig.contains(DRAIN_EXCLUSIVE_ACTIONS))
+        val rootConfig =
+          if (composeWorkflows) {
+            runtimeConfig - COMPOSE_RUNTIME + DRAIN_EXCLUSIVE_ACTIONS
+          } else {
+            runtimeConfig
+          }
+        check(rootConfig.contains(DRAIN_EXCLUSIVE_ACTIONS))
 
         var childActionAppliedCount = 0
         var parentRenderCount = 0
@@ -2251,10 +2260,10 @@ class RenderWorkflowInTest(
           )
         val props = MutableStateFlow(Unit)
         renderWorkflowIn(
-          workflow = workflow,
+          workflow = if (composeWorkflows) ComposeRuntimeSwizzlerWorkflow(workflow) else workflow,
           scope = backgroundScope,
           props = props,
-          runtimeConfig = runtimeConfig,
+          runtimeConfig = rootConfig,
           workflowTracer = testTracer,
         ) {}
         advanceIfStandard()
@@ -2264,7 +2273,14 @@ class RenderWorkflowInTest(
 
         // 2 child actions processed and 3 parent renders
         assertEquals(2, childActionAppliedCount, "Expecting 2 child actions applied")
-        assertEquals(3, parentRenderCount, "Expecting 3 parent renders")
+        // TODO(CLF-718): The Compose runtime should also render 3 times. It doesn't track which
+        //  sessions are dirty yet, so it applies both of the parent's actions before rendering.
+        val expectedParentRenderCount = if (composeWorkflows) 2 else 3
+        assertEquals(
+          expectedParentRenderCount,
+          parentRenderCount,
+          "Expecting $expectedParentRenderCount parent renders",
+        )
       }
     }
   }
@@ -2546,6 +2562,67 @@ class RenderWorkflowInTest(
       advanceIfStandard()
 
       assertEquals(listOf<String?>(null), renderings.value.rendering.first)
+    }
+
+  /**
+   * With partial tree rendering, a workflow only renders again when something in its subtree
+   * changed, so a state change that emits no output still has to be reported all the way up to the
+   * root.
+   *
+   * The Compose runtime also asks its parent to render when a recomposition is requested, which
+   * would eventually produce the right rendering as well, but only after a render pass that
+   * produced a stale one. So this checks that the first rendering produced is already the new one.
+   *
+   * No compose config enables partial tree rendering, so compose configs render the child with the
+   * Compose runtime under a traditional root that does.
+   */
+  @Test
+  fun state_change_without_output_in_grandchild_updates_rendering_with_partial_tree_rendering() =
+    runTest(dispatcherUsed) {
+      if (isUnsupportedConfig) return@runTest
+
+      val composeChild = COMPOSE_RUNTIME in runtimeConfig
+      val rootConfig =
+        if (composeChild) {
+          runtimeConfig - COMPOSE_RUNTIME + RENDER_ONLY_WHEN_STATE_CHANGES + PARTIAL_TREE_RENDERING
+        } else {
+          runtimeConfig
+        }
+      val grandchild =
+        Workflow.stateful<Int, Nothing, Pair<Int, () -> Unit>>(
+          initialState = 0,
+          render = { count -> count to { actionSink.send(action("increment") { state += 1 }) } },
+        )
+      val child =
+        Workflow.stateless<Unit, Nothing, Pair<Int, () -> Unit>> { renderChild(grandchild) }
+      val renderedChild = if (composeChild) ComposeRuntimeSwizzlerWorkflow(child) else child
+      val root =
+        Workflow.stateless<Unit, Nothing, Pair<Int, () -> Unit>> { renderChild(renderedChild) }
+      var renderingsProduced = 0
+      val countingInterceptor =
+        object : WorkflowInterceptor {
+          override fun onRuntimeUpdate(update: RuntimeUpdate) {
+            if (update is RenderingProduced) renderingsProduced++
+          }
+        }
+      val renderings =
+        renderWorkflowIn(
+          workflow = root,
+          scope = backgroundScope,
+          props = MutableStateFlow(Unit),
+          interceptors = listOf(countingInterceptor),
+          runtimeConfig = rootConfig,
+          workflowTracer = testTracer,
+        ) {}
+      advanceIfStandard()
+      assertEquals(0, renderings.value.rendering.first)
+      assertEquals(1, renderingsProduced)
+
+      renderings.value.rendering.second()
+      advanceIfStandard()
+
+      assertEquals(1, renderings.value.rendering.first)
+      assertEquals(2, renderingsProduced)
     }
 
   // Compose runtime does not support unconfined dispatcher.
